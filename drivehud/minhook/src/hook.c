@@ -841,6 +841,23 @@ static MH_STATUS EnableHook(LPVOID pTarget, BOOL enable)
 }
 
 //-------------------------------------------------------------------------
+// DriveHUD's own (2026-12-23): another program put the bytes from before the hook back. The jump is
+// written anew, if they are those bytes still; the trampoline made from them holds.
+MH_STATUS WINAPI MH_WriteHookAgain(LPVOID pTarget)
+{
+    MH_STATUS status = MH_ERROR_NOT_CREATED;
+    UINT pos;
+
+    EnterSpinLock();
+    pos = FindHookEntry(pTarget);
+    if (pos != INVALID_HOOK_POS)
+        EnableHookLive(pos, &status);
+    LeaveSpinLock();
+
+    return status;
+}
+
+//-------------------------------------------------------------------------
 MH_STATUS WINAPI MH_EnableHook(LPVOID pTarget)
 {
     return EnableHook(pTarget, TRUE);

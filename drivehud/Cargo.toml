@@ -1,7 +1,7 @@
 [package]
 name = "drivehud"
 description = "Evail's DriveHUD: a speedometer and GPS HUD for GTA VI in vodka, as a mod in vodka's mods folder."
-version = "2.1.1"
+version = "2.1.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
@@ -12,6 +12,10 @@ publish = false
 [lib]
 name = "drivehud"
 crate-type = ["cdylib", "rlib"]
+
+[[example]]
+name = "rough_overlay"
+crate-type = ["cdylib"]
 
 [dependencies]
 windows-sys = { version = "0.61.2", features = [

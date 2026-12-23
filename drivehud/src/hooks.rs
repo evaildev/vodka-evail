@@ -14,6 +14,7 @@ unsafe extern "system" {
     fn MH_CreateHook(target: *mut c_void, detour: *mut c_void, original: *mut *mut c_void) -> i32;
     fn MH_EnableHook(target: *mut c_void) -> i32;
     fn MH_RemoveHook(target: *mut c_void) -> i32;
+    fn MH_WriteHookAgain(target: *mut c_void) -> i32;
 }
 
 const MH_OK: i32 = 0;
@@ -58,6 +59,19 @@ pub unsafe fn hook(target: *mut c_void, detour: *mut c_void, original_at: &Atomi
         }
     }
     Err(format!("the function at {target:p} keeps changing (another mod?)"))
+}
+
+/// Writes a hook's jump anew where another program put back the bytes from before it.
+///
+/// # Safety
+/// `target` was hooked with [`hook`].
+pub unsafe fn write_again(target: *mut c_void) -> Result<(), String> {
+    // SAFETY: as the caller says; nothing is written where the bytes are others by now.
+    match unsafe { MH_WriteHookAgain(target) } {
+        MH_OK => Ok(()),
+        MH_ERROR_CHANGED => Err("it changed again".into()),
+        e => Err(format!("MinHook error {e}")),
+    }
 }
 
 #[cfg(test)]
@@ -137,6 +151,25 @@ mod tests {
             let original = AtomicUsize::new(0);
             hook(f as *mut c_void, forty_two as *mut c_void, &original).unwrap();
             assert_eq!((call(f), call(original.load(Ordering::Acquire))), (42, 22));
+        }
+    }
+
+    /// Another program puts back the bytes it read before DriveHUD came.
+    #[test]
+    fn a_hook_taken_out_is_written_again() {
+        let f = code(&[(0x20, &F21)]) + 0x20;
+        let original = AtomicUsize::new(0);
+        let mut old = 0;
+        // SAFETY: our own function.
+        unsafe {
+            hook(f as *mut c_void, forty_two as *mut c_void, &original).unwrap();
+            VirtualProtect(f as *const _, 8, windows_sys::Win32::System::Memory::PAGE_EXECUTE_READWRITE, &mut old);
+            std::ptr::copy_nonoverlapping(F21.as_ptr(), f as *mut u8, F21.len());
+            assert_eq!(call(f), 21, "taken out");
+            write_again(f as *mut c_void).unwrap();
+            assert_eq!((call(f), call(original.load(Ordering::Acquire))), (42, 21));
+            *((f + 1) as *mut u8) = 0;
+            assert!(write_again(f as *mut c_void).is_err(), "another's bytes are left alone");
         }
     }
 

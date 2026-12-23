@@ -136,6 +136,59 @@ fn save_bmp(path: &std::path::Path, data: &[u8], pitch: usize, w: u32, h: u32, f
     std::fs::write(path, out).unwrap();
 }
 
+/// Loads the DLLs named in an environment variable.
+fn load_all(name: &str) {
+    for dll in std::env::var(name).unwrap_or_default().split(';').filter(|d| !d.is_empty()) {
+        let wide: Vec<u16> = dll.encode_utf16().chain([0]).collect();
+        // SAFETY: a DLL the tester names.
+        let module = unsafe { windows::Win32::System::LibraryLoader::LoadLibraryW(windows::core::PCWSTR(wide.as_ptr())) };
+        println!("{name}: {dll}: {module:?}");
+    }
+}
+
+/// The module an address lies in and how far in, or the address.
+fn place(at: usize) -> String {
+    use windows::Win32::System::LibraryLoader::*;
+    let mut m = Default::default();
+    // SAFETY: plain queries.
+    unsafe {
+        if GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, windows::core::PCWSTR(at as *const u16), &mut m).is_err() {
+            return format!("{at:#x}");
+        }
+        let mut path = [0u16; 520];
+        let n = GetModuleFileNameW(Some(m), &mut path) as usize;
+        let path = String::from_utf16_lossy(&path[..n]);
+        format!("{}+{:#x}", path.rsplit('\\').next().unwrap_or_default(), at - m.0 as usize)
+    }
+}
+
+/// Where a jump at `at` goes, through up to five of them.
+fn jumps(mut at: usize) -> String {
+    let mut said = place(at);
+    for _ in 0..5 {
+        // SAFETY: code of a loaded function.
+        let b = unsafe { std::slice::from_raw_parts(at as *const u8, 16) };
+        at = match b {
+            [0xE9, a, b1, c, d, ..] => (at as i64 + 5 + i32::from_le_bytes([*a, *b1, *c, *d]) as i64) as usize,
+            [0xFF, 0x25, a, b1, c, d, ..] => unsafe { *((at as i64 + 6 + i32::from_le_bytes([*a, *b1, *c, *d]) as i64) as *const usize) },
+            [0x48, 0xB8, ..] if b[10] == 0xFF && b[11] == 0xE0 => usize::from_le_bytes(b[2..10].try_into().unwrap()),
+            _ => break,
+        };
+        said += &format!(" -> {}", place(at));
+    }
+    said
+}
+
+/// What stands in the swap chain's table and at the start of its functions.
+fn say_hooks(when: &str, chain: &IDXGISwapChain3) {
+    println!("{when}:");
+    for (slot, name) in [(8, "Present"), (22, "Present1"), (13, "ResizeBuffers"), (38, "SetColorSpace1")] {
+        // SAFETY: a live swap chain's table.
+        let at = unsafe { *(*(chain.as_raw() as *const *const usize)).add(slot) };
+        println!("  {name}: {}", jumps(at));
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let dll = args.get(1).expect("the DLL");
@@ -152,11 +205,16 @@ fn main() {
     let size = std::env::var("TESTAPP_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))));
     let (w, h): (u32, u32) = size.unwrap_or((1920, 1080));
 
+    // `TESTAPP_BEFORE`, `TESTAPP_RACE`, `TESTAPP_LATE`: overlays' DLLs (`;` between them), loaded before
+    // DriveHUD, `TESTAPP_RACE_MS` (0) after it is loaded, and two seconds into the presenting.
+    load_all("TESTAPP_BEFORE");
     // The mod first, as vodka loads mods before anything else.
     unsafe { std::env::set_var("DRIVEHUD_DEMO", "1") };
     let wide: Vec<u16> = dll.encode_utf16().chain([0]).collect();
     let module = unsafe { windows::Win32::System::LibraryLoader::LoadLibraryW(windows::core::PCWSTR(wide.as_ptr())) };
     println!("loaded {dll}: {:?}", module.is_ok());
+    std::thread::sleep(Duration::from_millis(std::env::var("TESTAPP_RACE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0)));
+    load_all("TESTAPP_RACE");
     std::thread::sleep(Duration::from_millis(1500));
 
     unsafe {
@@ -210,6 +268,13 @@ fn main() {
         let chain: IDXGISwapChain3 = factory.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).unwrap().cast().unwrap();
         if fmt_arg == "10hdr" {
             chain.SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020).unwrap();
+        }
+
+        // `TESTAPP_TABLE=1`: the swap chain gets a table of its own, as some mods give it.
+        if std::env::var_os("TESTAPP_TABLE").is_some() {
+            let at = chain.as_raw() as *mut *const usize;
+            let copy: Vec<usize> = std::slice::from_raw_parts(*at, 64).to_vec();
+            *at = copy.leak().as_ptr();
         }
 
         // The game's picture, a texture of the buffers' size and format.
@@ -274,11 +339,18 @@ fn main() {
         let mut shots = 0;
         let mut worst = Duration::ZERO;
         let mut key_step = 0;
+        let mut late = false;
+        say_hooks("at the start", &chain);
         while from.elapsed().as_secs_f32() < seconds {
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
+            }
+            if !late && from.elapsed().as_secs_f32() > 2.0 {
+                late = true;
+                load_all("TESTAPP_LATE");
+                say_hooks("at two seconds", &chain);
             }
             // Keys: F3 opens the menu at 2 s, Down at 2.5 s, F3 closes at 4 s (only while our
             // window is in front).
@@ -358,6 +430,7 @@ fn main() {
                 shots += 1;
             }
         }
+        say_hooks("at the end", &chain);
         println!("{frames} frames in {seconds} s; slowest frame's recording and present {:.2} ms", worst.as_secs_f64() * 1000.0);
         let _ = DestroyWindow(hwnd);
         let _: *mut c_void = std::ptr::null_mut();

@@ -28,8 +28,8 @@ use windows::core::{BOOL, HRESULT, Interface, w};
 
 use super::gpu::{Gpu, Kept, Lists, transition};
 
-type PresentFn = unsafe extern "system" fn(*mut c_void, u32, u32) -> HRESULT;
-type Present1Fn = unsafe extern "system" fn(*mut c_void, u32, u32, *const DXGI_PRESENT_PARAMETERS) -> HRESULT;
+pub(super) type PresentFn = unsafe extern "system" fn(*mut c_void, u32, u32) -> HRESULT;
+pub(super) type Present1Fn = unsafe extern "system" fn(*mut c_void, u32, u32, *const DXGI_PRESENT_PARAMETERS) -> HRESULT;
 type ResizeFn = unsafe extern "system" fn(*mut c_void, u32, u32, u32, DXGI_FORMAT, u32) -> HRESULT;
 type Resize1Fn = unsafe extern "system" fn(*mut c_void, u32, u32, u32, DXGI_FORMAT, u32, *const u32, *const *mut c_void) -> HRESULT;
 type ColorSpaceFn = unsafe extern "system" fn(*mut c_void, DXGI_COLOR_SPACE_TYPE) -> HRESULT;
@@ -47,8 +47,14 @@ static PQ: AtomicBool = AtomicBool::new(false);
 /// The count of presents drawn on, and of those that could not be.
 static DRAWN: AtomicUsize = AtomicUsize::new(0);
 static MISSED: AtomicUsize = AtomicUsize::new(0);
-/// The last swap chain's buffer format (for the log).
-static FORMAT: AtomicI32 = AtomicI32::new(0);
+/// The presents that reached DriveHUD at all, with something to draw or not, and when the last one did
+/// (ms since DriveHUD started; 0: none yet).
+static CALLS: AtomicUsize = AtomicUsize::new(0);
+static CALLED_AT: AtomicU64 = AtomicU64::new(0);
+/// The Direct3D 12 swap chains seen being made.
+static MADE: AtomicUsize = AtomicUsize::new(0);
+/// No present for this long: nothing drawn can be seen now.
+const SILENT_MS: u64 = 3000;
 
 thread_local! {
     /// Inside our own present already (Present1 may call Present inside dxgi).
@@ -83,6 +89,26 @@ pub fn counts() -> (usize, usize) {
     (DRAWN.load(Ordering::Relaxed), MISSED.load(Ordering::Relaxed))
 }
 
+/// How many presents reached DriveHUD.
+pub fn calls() -> usize {
+    CALLS.load(Ordering::Relaxed)
+}
+
+/// How many swap chains were made.
+pub(super) fn made_count() -> usize {
+    MADE.load(Ordering::Relaxed)
+}
+
+/// Whether no present reaches DriveHUD now: a menu it opened could not be seen.
+pub fn silent() -> bool {
+    now_ms().saturating_sub(CALLED_AT.load(Ordering::Relaxed)) > SILENT_MS
+}
+
+/// DXGI's own `Present` (0) or `Present1` (1), under every hook.
+pub(super) fn beneath(i: usize) -> usize {
+    [&PRESENT, &PRESENT1][i].load(Ordering::Acquire)
+}
+
 unsafe extern "system" fn probe_window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // SAFETY: the default handling.
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
@@ -95,12 +121,20 @@ unsafe fn slot(object: *mut c_void, slot: usize) -> usize {
 }
 
 /// The module an address lies in, for the log.
-fn module_of(at: usize) -> Option<HMODULE> {
+pub(super) fn module_of(at: usize) -> Option<HMODULE> {
     let mut m = HMODULE::default();
     // SAFETY: a plain query.
     unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, windows::core::PCWSTR(at as *const u16), &mut m) }
         .ok()
         .map(|_| m)
+}
+
+/// A module's file, by its name alone.
+pub(super) fn name_of(module: HMODULE) -> Option<String> {
+    let mut path = [0u16; 520];
+    // SAFETY: our buffer.
+    let len = unsafe { windows::Win32::System::LibraryLoader::GetModuleFileNameW(Some(module), &mut path) } as usize;
+    String::from_utf16_lossy(&path[..len]).rsplit(['\\', '/']).next().filter(|n| !n.is_empty()).map(str::to_owned)
 }
 
 /// Finds DXGI's swap chain functions and hooks them. Called once, early (before vodka makes its
@@ -194,6 +228,7 @@ fn probe(make: Make) -> Result<[usize; 7], String> {
             let factory = chain.GetParent::<IDXGIFactory2>().map_err(|e| format!("no factory ({e})"))?;
             let f = factory.as_raw();
             let a = [slot(raw, 8), slot(raw, 22), slot(raw, 13), slot(raw, 39), slot(raw, 38), slot(f, 15), slot(f, 10)];
+            super::rescue::table_of(raw, false);
             drop(factory);
             drop(chain);
             drop(device);
@@ -288,27 +323,32 @@ fn start_once() -> Result<(), String> {
             crate::log!("screen: {} is not in dxgi.dll (another layer hooked its table first): hooked where it is", names[i]);
         }
     }
+    super::rescue::hooked(addresses[0], addresses[1]);
     crate::log!("screen: DXGI's presentation is hooked");
     Ok(())
 }
 
 // ---- The detours -------------------------------------------------------------------------------
 
+/// A present that reached DriveHUD, by whatever way: counted and drawn on, if it is not inside
+/// another already. What is given back is held until the original is through: it may call `Present1`
+/// in its turn.
+pub(super) fn arrived(this: *mut c_void, flags: u32) -> Option<Depth> {
+    let depth = Depth::enter()?;
+    CALLS.fetch_add(1, Ordering::Relaxed);
+    CALLED_AT.store(now_ms(), Ordering::Relaxed);
+    on_present(this, flags);
+    Some(depth)
+}
+
 unsafe extern "system" fn present(this: *mut c_void, interval: u32, flags: u32) -> HRESULT {
-    // Held until the original is through: it may call `Present1` in its turn.
-    let depth = Depth::enter();
-    if depth.is_some() {
-        on_present(this, flags);
-    }
+    let _depth = arrived(this, flags);
     // SAFETY: the original, with what it was given.
     unsafe { std::mem::transmute::<usize, PresentFn>(PRESENT.load(Ordering::Acquire))(this, interval, flags) }
 }
 
 unsafe extern "system" fn present1(this: *mut c_void, interval: u32, flags: u32, params: *const DXGI_PRESENT_PARAMETERS) -> HRESULT {
-    let depth = Depth::enter();
-    if depth.is_some() {
-        on_present(this, flags);
-    }
+    let _depth = arrived(this, flags);
     // SAFETY: as above.
     unsafe { std::mem::transmute::<usize, Present1Fn>(PRESENT1.load(Ordering::Acquire))(this, interval, flags, params) }
 }
@@ -342,15 +382,7 @@ fn made(device: *mut c_void, out: *mut *mut c_void) {
     let chain = unsafe { *out } as usize;
     // A new swap chain may lie where an old one did: nothing known of that one holds for it.
     UNKNOWN.store(0, Ordering::Release);
-    {
-        let mut kept = CHAIN.lock().unwrap_or_else(PoisonError::into_inner);
-        if kept.as_ref().is_some_and(|c| c.at == chain) {
-            set_backs(&[]);
-            if let Some(mut old) = kept.take() {
-                old.lists.idle();
-            }
-        }
-    }
+    let_go(&mut CHAINS.lock().unwrap_or_else(PoisonError::into_inner), chain);
     {
         let mut space = SPACE.lock().unwrap_or_else(PoisonError::into_inner);
         if space.is_some_and(|(at, _)| at == chain) {
@@ -360,6 +392,9 @@ fn made(device: *mut c_void, out: *mut *mut c_void) {
     let Some(device) = (unsafe { windows::core::IUnknown::from_raw_borrowed(&device) }) else { return };
     match device.cast::<ID3D12CommandQueue>() {
         Ok(queue) => {
+            // SAFETY: just made, alive here.
+            unsafe { super::rescue::table_of(chain as *mut c_void, true) };
+            MADE.fetch_add(1, Ordering::Relaxed);
             let mut q = QUEUES.lock().unwrap_or_else(PoisonError::into_inner);
             q.retain(|(at, _)| *at != chain);
             if q.len() >= 4 {
@@ -409,7 +444,7 @@ unsafe extern "system" fn color_space(this: *mut c_void, space: DXGI_COLOR_SPACE
 }
 
 /// Counts our own way through presents on this thread.
-struct Depth;
+pub(super) struct Depth;
 impl Depth {
     fn enter() -> Option<Depth> {
         DEPTH.with(|d| if d.get() > 0 { None } else { d.set(1); Some(Depth) })
@@ -433,14 +468,30 @@ struct Chain {
     /// The screen's colour space as it was first drawn on, for one whose own was set before
     /// DriveHUD was there.
     screen: Option<i32>,
+    /// Its buffers' addresses ([`BACKS`]), and the format last told of in the log.
+    backs: Vec<usize>,
+    told: i32,
 }
 
-static CHAIN: Mutex<Option<Chain>> = Mutex::new(None);
+/// The swap chains drawn on, the last one last: a layer between the port and the card may have one of
+/// its own beside the port's, and both are presented in turn (issue 14: with one kept, everything was
+/// made anew each time).
+static CHAINS: Mutex<Vec<Chain>> = Mutex::new(Vec::new());
+const CHAINS_KEPT: usize = 3;
 
-/// The addresses of the swap chain's buffers, for [`copy_resource`]. Only their addresses: with one
+/// Lets go of what is kept for the swap chain at `at`, once the card is done with it.
+fn let_go(kept: &mut Vec<Chain>, at: usize) {
+    if let Some(i) = kept.iter().position(|c| c.at == at) {
+        let mut old = kept.remove(i);
+        set_backs(kept);
+        old.lists.idle();
+    }
+}
+
+/// The addresses of the swap chains' buffers, for [`copy_resource`]. Only their addresses: with one
 /// of its buffers held, a swap chain that was let go lives on, and Windows makes no other on its
 /// window.
-static BACKS: [AtomicUsize; 8] = [const { AtomicUsize::new(0) }; 8];
+static BACKS: [AtomicUsize; 24] = [const { AtomicUsize::new(0) }; 24];
 /// The buffer the gauge was last drawn on under the game's interface (0: none since the last
 /// present).
 static UNDER: AtomicUsize = AtomicUsize::new(0);
@@ -452,9 +503,10 @@ static UNKNOWN: AtomicUsize = AtomicUsize::new(0);
 /// Presents with the gauge drawn under the interface.
 static UNDER_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-fn set_backs(backs: &[usize]) {
-    for (i, b) in BACKS.iter().enumerate() {
-        b.store(backs.get(i).copied().unwrap_or(0), Ordering::Release);
+fn set_backs(kept: &[Chain]) {
+    let mut backs = kept.iter().flat_map(|c| c.backs.iter().copied());
+    for b in &BACKS {
+        b.store(backs.next().unwrap_or(0), Ordering::Release);
     }
 }
 
@@ -465,13 +517,7 @@ pub fn under_count() -> usize {
 
 /// Before a resize: the card done with our lists, nothing of the old buffers kept.
 fn forget(this: *mut c_void) {
-    let mut chain = CHAIN.lock().unwrap_or_else(PoisonError::into_inner);
-    if chain.as_ref().is_some_and(|c| c.at == this as usize) {
-        set_backs(&[]);
-        if let Some(mut c) = chain.take() {
-            c.lists.idle();
-        }
-    }
+    let_go(&mut CHAINS.lock().unwrap_or_else(PoisonError::into_inner), this as usize);
 }
 
 fn on_present(this: *mut c_void, flags: u32) {
@@ -502,24 +548,25 @@ fn draw(this: *mut c_void) -> bool {
     if UNKNOWN.load(Ordering::Acquire) == this as usize {
         return false;
     }
-    let mut kept = CHAIN.lock().unwrap_or_else(PoisonError::into_inner);
-    if kept.as_ref().is_none_or(|c| c.at != this as usize || c.buffers != desc.BufferCount) {
-        set_backs(&[]);
-        if let Some(mut old) = kept.take() {
-            old.lists.idle();
+    let mut kept = CHAINS.lock().unwrap_or_else(PoisonError::into_inner);
+    let at = this as usize;
+    if !kept.iter().any(|c| c.at == at && c.buffers == desc.BufferCount) {
+        let_go(&mut kept, at);
+        while kept.len() >= CHAINS_KEPT {
+            let first = kept[0].at;
+            let_go(&mut kept, first);
         }
-        *kept = attach(&chain3, this as usize, desc.BufferCount);
-        if kept.is_none() {
-            return false;
-        }
+        let Some(new) = attach(&chain3, at, desc.BufferCount) else { return false };
+        kept.push(new);
+        set_backs(&kept);
     }
-    let Some(c) = kept.as_mut() else { return false };
+    let Some(c) = kept.iter_mut().find(|c| c.at == at) else { return false };
     OUT_FORMAT.store(desc.Format.0, Ordering::Release);
     OUT_W.store(desc.Width, Ordering::Release);
     OUT_H.store(desc.Height, Ordering::Release);
     let space = SPACE.lock().unwrap_or_else(PoisonError::into_inner).filter(|(at, _)| *at == this as usize).map(|(_, s)| s).or(c.screen);
     PQ.store(desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM && space == Some(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020.0), Ordering::Relaxed);
-    if FORMAT.swap(desc.Format.0, Ordering::Relaxed) != desc.Format.0 {
+    if std::mem::replace(&mut c.told, desc.Format.0) != desc.Format.0 {
         crate::log!("screen: drawing on {}x{} pictures, format {}, {} buffers{}", desc.Width, desc.Height, desc.Format.0, desc.BufferCount, if pq() { ", HDR10" } else { "" });
     }
     // SAFETY: plain queries; the buffer is held only through this present.
@@ -634,10 +681,9 @@ fn attach(chain: &IDXGISwapChain3, at: usize, buffers: u32) -> Option<Chain> {
     let lists = Lists::new(&device, queue, buffers).inspect_err(|e| crate::log!("screen: no command lists ({e})")).ok()?;
     // SAFETY: plain queries; the buffers are let go at once.
     let backs: Vec<usize> = (0..buffers).filter_map(|i| unsafe { chain.GetBuffer::<ID3D12Resource>(i) }.ok()).map(|b| b.as_raw() as usize).collect();
-    set_backs(&backs);
     hook_copy(&device);
     crate::log!("screen: drawing on the port's swap chain ({buffers} buffers)");
-    Some(Chain { at, gpu, lists, buffers, screen: screen_space(chain) })
+    Some(Chain { at, gpu, lists, buffers, screen: screen_space(chain), backs, told: 0 })
 }
 
 // ---- Under the game's interface ------------------------------------------------------------
@@ -908,7 +954,7 @@ unsafe extern "system" fn copy_resource(list: *mut c_void, dst: *mut c_void, src
         UNDER.store(d, Ordering::Release);
     } else {
         if PROXY_COUNT.fetch_add(1, Ordering::Relaxed) == 0 {
-            crate::log!("screen: the gauge goes under the game's interface on the port's own buffer (Streamline's frame generation)");
+            crate::log!("screen: the gauge goes under the game's interface on the port's own buffer (a frame generator's)");
         }
         PROXY.store(d, Ordering::Release);
         PROXY_AT.store(now_ms(), Ordering::Release);
@@ -1226,7 +1272,8 @@ mod tests {
         let _one = crate::screen::ONE_GAUGE.lock().unwrap_or_else(PoisonError::into_inner);
         let port = Port::new();
         let chain = port.chain().expect("a swap chain");
-        let kept = attach(&chain, chain.as_raw() as usize, 2).expect("what drawing needs");
+        let kept = vec![attach(&chain, chain.as_raw() as usize, 2).expect("what drawing needs")];
+        set_backs(&kept);
         assert!(BACKS.iter().filter(|b| b.load(Ordering::Acquire) != 0).count() == 2);
         drop(chain);
         port.chain().expect("another on the same window");
@@ -1241,7 +1288,8 @@ mod tests {
         let _one = crate::screen::ONE_GAUGE.lock().unwrap_or_else(PoisonError::into_inner);
         let port = Port::new();
         let chain = port.chain().expect("a swap chain");
-        let _kept = attach(&chain, chain.as_raw() as usize, 2).expect("what drawing needs");
+        let kept = vec![attach(&chain, chain.as_raw() as usize, 2).expect("what drawing needs")];
+        set_backs(&kept);
         OUT_FORMAT.store(DXGI_FORMAT_R8G8B8A8_UNORM.0, Ordering::Release);
         OUT_W.store(OUT[0], Ordering::Release);
         OUT_H.store(OUT[1], Ordering::Release);

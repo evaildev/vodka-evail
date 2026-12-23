@@ -187,6 +187,17 @@ pub mod speedo {
         crate::runtime::arrows_elsewhere()
     }
 
+    /// Where the host cannot see what the game shows in the gauge's corner (a 4K picture), it asks the
+    /// mod: the corner's left edge, in parts of the output's width.
+    pub fn corner_asked() -> Option<f32> {
+        crate::runtime::corner_asked()
+    }
+
+    /// The upper edge of what the game shows there, in parts of the output's height.
+    pub fn corner(top: Option<f32>) {
+        crate::runtime::publish_corner(top);
+    }
+
     /// What the strip above the gauge says of the GPS route (2026-12-18).
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Directions {

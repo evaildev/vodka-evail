@@ -50,21 +50,25 @@ fn worker() {
     let play = host::play_folder().unwrap_or_default();
     host::start(&play);
     let mut said = Instant::now();
+    let began = Instant::now();
     let mut surroundings = false;
     loop {
         host::poll();
-        // Once the game shows: every mod is in by then.
-        if !surroundings && screen::present::counts().0 > 0 {
+        screen::rescue::tick(Instant::now());
+        // Once the game shows: every mod is in by then. After a while also when it does not, for a
+        // report of just that.
+        if !surroundings && (screen::present::counts().0 > 0 || began.elapsed() >= Duration::from_secs(90)) {
             surroundings = true;
             let (mods, others) = beside::dlls(&play);
             log!("beside: mods: {}", mods.join(", "));
             log!("beside: other DLLs from the play folder: {}", others.join(", "));
+            beside::say_foreign();
             log!("screen: {}", screen::present::card().unwrap_or_else(|| "the graphics card is not known".into()));
         }
         if said.elapsed() >= Duration::from_secs(60) {
             said = Instant::now();
             let (drawn, missed) = screen::present::counts();
-            log!("screen: {drawn} presents drawn on ({} with the gauge under the game's interface), {missed} missed", screen::present::under_count());
+            log!("screen: {} presents came, {drawn} drawn on ({} with the gauge under the game's interface), {missed} missed", screen::present::calls(), screen::present::under_count());
         }
         std::thread::sleep(Duration::from_millis(8));
     }

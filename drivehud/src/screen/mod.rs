@@ -7,6 +7,7 @@ pub mod aside;
 mod glass;
 pub mod gpu;
 pub mod present;
+pub mod rescue;
 
 use crate::draw::{ListMenu, gauge};
 use gpu::Gpu as Host;
@@ -31,6 +32,7 @@ static SPEED_SHOWN: AtomicBool = AtomicBool::new(false);
 static SPEED_DRAWN: Mutex<Option<(u64, u32, Arc<gauge::Rgba>)>> = Mutex::new(None);
 /// The output height the present last drew the gauge at (0: not yet).
 static SPEED_OUT_H: AtomicU32 = AtomicU32::new(0);
+static SPEED_OUT_W: AtomicU32 = AtomicU32::new(0);
 /// The place and size of both (the menu's Position and Size rows) as the mod writes them
 /// ([`set_gauge_layout`]); 0: lower right, normal size.
 static SPEED_LAYOUT: AtomicU32 = AtomicU32::new(0);
@@ -95,6 +97,21 @@ pub(crate) fn shown() -> bool {
 /// be hidden where one is known to come.
 pub fn gauge_steps_aside() -> bool {
     aside::watching(Instant::now())
+}
+
+/// The left edge of the gauge's corner, in parts of the output's width, where only the mod in the game
+/// can say what the game shows there: a 4K picture as wide as the game's HUD (16:9).
+pub fn corner_to_ask() -> Option<f32> {
+    let out = [&SPEED_OUT_W, &SPEED_OUT_H].map(|n| n.load(Ordering::Relaxed));
+    if !gauge_shown() || !aside::asks(out[1]) || out[0].abs_diff(out[1] * 16 / 9) > out[0] / 50 {
+        return None;
+    }
+    look_rect(out).filter(|(_, room)| *room > 0).map(|([x, ..], _)| x as f32 / out[0] as f32)
+}
+
+/// What it says: the upper edge, in parts of the height.
+pub fn corner_told(top: Option<f32>) {
+    aside::told(top);
 }
 
 /// Where the gauge stands on an output of `out` (unlifted), and the lines above it that it may go
@@ -420,7 +437,7 @@ pub(crate) fn record(
     gauge_too: bool,
 ) -> Vec<ID3D12Resource> {
     let out = ([width, height], format);
-    let gauge = (gauge_too && gauge_shown()).then(|| record_gauge(host, list, back, out, aside::step(Instant::now(), height))).flatten();
+    let gauge = (gauge_too && gauge_shown()).then(|| record_gauge(host, list, back, out, aside::step(Instant::now(), height, gauge_bottom(height, Layout::now()) / height as f32))).flatten();
     let menu = menu_shown().then(|| record_menu(host, list, back, out)).flatten();
     gauge.into_iter().chain(menu).collect()
 }
@@ -435,7 +452,7 @@ pub(crate) fn record_gauge_under(
     width: u32,
     height: u32,
 ) -> Option<ID3D12Resource> {
-    record_gauge(host, list, back, ([width, height], format), aside::step(Instant::now(), height))
+    record_gauge(host, list, back, ([width, height], format), aside::step(Instant::now(), height, gauge_bottom(height, Layout::now()) / height as f32))
 }
 
 /// What is kept for `output` in `slot`, empty for another one than the last.
@@ -474,6 +491,7 @@ fn record_gauge(
     let own = kept(&mut slot, output);
     // Drawn on its own thread whenever the reading changes: some milliseconds the present does not
     // wait for.
+    SPEED_OUT_W.store(width, Ordering::Relaxed);
     if SPEED_OUT_H.swap(height, Ordering::Relaxed) != height {
         wake_gauge_drawer();
     }

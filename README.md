@@ -75,7 +75,8 @@ It is not a mod menu: no spawning and no cheats, only what you see while driving
   - The seven vehicle functions: Enter switches one, **Tab** gives it your own key
   - Your choices are kept for the next time you start the game, in `mods\evail-speedometer\store.txt` next to `game_scarlett_master.exe`
 - **Your own keys**: go to a function's row, press **Tab**, then the key. The keys are kept in
-  `evail-keys.ini`, next to vodka's `bindings.ini`.
+  `evail-keys.ini`, next to vodka's `bindings.ini`. You can move that file into the `mods` folder, to
+  have it with your other mods' settings.
   - **Another key for the menu**: go to the *Menu key* row, press **Enter** and then the key you want.
     It works at once. **Backspace** instead of a key puts F3 back. (It was F4 up to v1.3.0. If you
     update from v1.3.0, your key stays as it was until you change it here.)
@@ -86,7 +87,7 @@ It is not a mod menu: no spawning and no cheats, only what you see while driving
 
 ## Before you start
 
-- **vodka** or **larp-more-better**, with the game's **build 1.0.2.1**. Tested with vodka v0.8.1 and v0.9.0 and larp-more-better v0.8.1. Other forks that load mods from a `mods` folder should work too, but are not tested.
+- **vodka** or **larp-more-better**, with the game's **build 1.0.2.1**. Tested with vodka v0.8.1, v0.9.0 and v0.9.1 and larp-more-better v0.8.1. Other forks that load mods from a `mods` folder should work too, but are not tested.
 - **Single player only.**
 - You need **your own game files** (build 1.0.2.1), dumped from your own console. Nothing from the game is in this repository or the download: DriveHUD reads the game in memory while it runs. If the game is another build, DriveHUD stays out and says so in `mods\DriveHUD.log`.
 
@@ -105,6 +106,8 @@ DriveHUD works beside the other mods in the `mods` folder. These have been run t
 Another mod that is not here will most likely work too, it has just not been tried. Does one of them not get along with DriveHUD? [Tell me](https://github.com/evaildev/vodka-evail/issues/new/choose).
 
 **With x3GPS**: DriveHUD's *Route in HUD* follows the route x3GPS finds. When x3GPS shows its own arrows on the road (`arrows = 1` in `x3gps.ini`), they lead to the mark you set on the map, and DriveHUD's *Route in world* adds the pin at the goal and the arrows for the game's own routes, such as missions. There is never a double set of arrows.
+
+**Overlays**: ReShade 6.9.1 has been run in the game together with DriveHUD, and the overlays of Steam, the NVIDIA App, Discord and RivaTuner in a test window. If another program takes over the game's picture, DriveHUD notices and takes its place back after a few seconds.
 
 ## Download (no building)
 
@@ -165,9 +168,9 @@ is open, the game gets neither the keyboard nor the controller.
 ## Known limits
 
 - In a **4K (2160p) picture** the game draws its interface together with the picture, so the speedometer
-  cannot see what the game shows in that corner. There it stands a little higher from the start, so that
-  the game's choices and a call's card have room below it, and hides while the vehicle menu is held open.
-  A race's lap and time can still end up behind it.
+  cannot see what the game shows in that corner. There it stands a little higher from the start, moves up
+  above a message on the phone, and hides while you hold d-pad up (to talk to someone) or the vehicle menu
+  open. A race in 4K is not tried yet: its lap and time may end up behind it.
 - **Not tried yet**: AMD and Intel graphics cards, HDR, and controllers. They should work. If you have one
   of them, please tell how it goes.
 

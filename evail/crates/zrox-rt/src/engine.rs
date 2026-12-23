@@ -792,6 +792,22 @@ pub unsafe fn vehicle_drivetrain(veh: usize) -> Option<(i32, f32, f32)> {
     sane.then_some((gear, rpm, redline))
 }
 
+/// How many forward gears the vehicle's gearbox has (the i32 at 0xE8 of the transmission component:
+/// 6 in a Jetta, 2 in a Neon, 1 in the electric Raiden and Vivanite; seen 2026-12-23, issue 13).
+/// `None` for a vehicle without a gearbox.
+///
+/// # Safety
+/// `veh` must be a live `CVehicle`.
+pub unsafe fn vehicle_forward_gears(veh: usize) -> Option<i32> {
+    let cols = vehicle_component_slots(veh)?;
+    let (gearbox, size) = vehicle_component(veh, 0x10, cols)?;
+    if size < 0xEC {
+        return None;
+    }
+    let gears = rd::<i32>(gearbox + 0xE8);
+    (1..=12).contains(&gears).then_some(gears)
+}
+
 /// What a vehicle carries in its engine component ([`vehicle_stores`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stores {

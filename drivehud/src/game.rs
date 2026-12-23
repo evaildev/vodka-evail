@@ -263,7 +263,7 @@ pub(crate) mod tests {
         use windows_sys::Win32::System::Memory::{MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc};
         let path = std::env::var_os("DRIVEHUD_LARP_IMAGE")
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| r"C:\Games\CNF\spill-vodka\cache\images\larp-image-b99f876b74d4a77f.dll".into());
+            .unwrap_or_else(|| r"cache\images\larp-image-b99f876b74d4a77f.dll".into());
         if !path.exists() {
             println!("no larp-image copy of the game: skipped");
             return;

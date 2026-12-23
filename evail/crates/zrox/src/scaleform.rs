@@ -111,6 +111,12 @@ impl Game<'_> {
     pub fn game_movie_set(&self, movie: &GameMovie, path: &str, value: MovieArg<'_>) -> Result<()> {
         ui::game_movie_set(movie, path, value).map_err(err)
     }
+
+    /// Calls an ActionScript function of one of the game's movies (`"root.hitTestPoint"`); with `keep`
+    /// what it returns is put into that variable of the movie too.
+    pub fn game_movie_call(&self, movie: &GameMovie, path: &str, args: &[MovieArg<'_>], keep: Option<&str>) -> Result<MovieValue> {
+        ui::game_movie_call(movie, path, args, keep).map_err(err)
+    }
 }
 
 impl Movie {

@@ -21,6 +21,33 @@ const HELICOPTERS: [&str; 22] = [
 const PLANES: [&str; 6] = ["lazer", "titan", "volatol", "hydra", "besra", "jet"];
 const JET_SKIS: [&str; 1] = ["seashark"];
 
+/// The kind for a class of the game's list. The numbers are GTA V's (seen on 100 vehicles, 2026-12-23):
+/// before, half of the game's vehicles had no kind and were drawn pale, as "CAR" (issue 13). `None` for
+/// trains and the newer ones (29 has the G 63, a pickup and an old Rebel: the roster's kind, else off-road).
+fn of_class(class: i32) -> Option<Kind> {
+    Some(match class {
+        0 => Kind::CityCar,
+        // Sedans, coupes.
+        1 | 3 => Kind::Car,
+        2 => Kind::Suv,
+        4 => Kind::MuscleCar,
+        // Sports classics, sports cars, open wheels.
+        5 | 6 | 22 => Kind::RaceCar,
+        7 => Kind::SuperCar,
+        8 => Kind::Motorcycle,
+        9 => Kind::OffRoad,
+        // Industrial, utility, vans, service, commercial.
+        10 | 11 | 12 | 17 | 20 => Kind::Truck,
+        13 => Kind::Bicycle,
+        14 => Kind::Boat,
+        15 => Kind::Helicopter,
+        16 => Kind::Plane,
+        18 => Kind::Emergency,
+        19 => Kind::Military,
+        _ => return None,
+    })
+}
+
 /// What the timer keeps between readings.
 #[derive(Default)]
 pub struct State {
@@ -72,15 +99,19 @@ impl State {
         }
     }
 
-    fn kind_of(&self, model: u64) -> Kind {
+    /// The model's kind: by the class the game's own list gives it, else by the roster's.
+    fn kind_of(&self, model: u64, class: Option<i32>) -> Kind {
+        if self.jet_skis.contains(&model) {
+            return Kind::JetSki;
+        }
+        if let Some(kind) = class.and_then(of_class) {
+            return kind;
+        }
         if self.helicopters.contains(&model) {
             return Kind::Helicopter;
         }
         if self.planes.contains(&model) {
             return Kind::Plane;
-        }
-        if self.jet_skis.contains(&model) {
-            return Kind::JetSki;
         }
         let cat = match self.kinds.binary_search_by_key(&model, |e| e.0) {
             Ok(i) => self.kinds[i].1,
@@ -100,6 +131,8 @@ impl State {
             "Military" => Kind::Military,
             "Boats" => Kind::Boat,
             "Aircraft" => Kind::Plane,
+            // Pickups and the like, in the game's newest class.
+            _ if class == Some(29) => Kind::OffRoad,
             _ => Kind::Car,
         }
     }
@@ -115,7 +148,7 @@ impl State {
         }
         self.model = model;
         self.vehicle = vehicle;
-        self.kind = Some(self.kind_of(model));
+        self.kind = Some(self.kind_of(model, natives::vehicle_class(g, handle)));
         self.name = match self.names.binary_search_by_key(&model, |e| e.0) {
             Ok(i) => self.names[i].1.clone(),
             Err(_) => String::new(),
@@ -261,8 +294,13 @@ pub fn step(g: &Game<'_>, s: &mut State, show: &Show) -> zrox::Result<Flow> {
         altitude: v.position()?.z,
         climb: velocity.z,
         heading,
-        // The game's gear 0 is reverse (the gauge's -1); bicycles, boats and aircraft have none.
-        gear: drivetrain.map_or(i32::MIN, |(gear, _, _)| if gear == 0 { -1 } else { gear }),
+        // The game's gear 0 is reverse (the gauge's -1); bicycles, boats and aircraft have none, and with
+        // a single one, as in most electric cars, there is no number to show (issue 13): D.
+        gear: match drivetrain {
+            Some((0, _, _)) => -1,
+            Some((gear, _, _)) if v.forward_gears() != Some(1) => gear,
+            _ => i32::MIN,
+        },
         rpm: drivetrain.map_or(-1.0, |(_, rpm, _)| rpm),
         redline: if drivetrain.is_some() { s.redline } else { 0.0 },
         flags,
@@ -275,4 +313,27 @@ pub fn step(g: &Game<'_>, s: &mut State, show: &Show) -> zrox::Result<Flow> {
     speedo::attitude(turned.map_or(f32::NAN, |t| t.pitch.to_degrees()), turned.map_or(f32::NAN, |t| t.roll.to_degrees()));
     speedo::show(Some(&r));
     Ok(Flow::Continue)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vehicle_kinds::model_key;
+
+    /// Issue 13: the game's class decides, the roster only where it gives none.
+    #[test]
+    fn kinds() {
+        let keys = |names: &[&str]| names.iter().map(|n| model_key(n)).collect::<Vec<u64>>();
+        let s = State { kinds: vehicle_kinds::table(), helicopters: keys(&HELICOPTERS), planes: keys(&PLANES), jet_skis: keys(&JET_SKIS), ..State::default() };
+        let unknown = model_key("a model no list has");
+        for (class, kind) in [(0, Kind::CityCar), (1, Kind::Car), (6, Kind::RaceCar), (7, Kind::SuperCar), (8, Kind::Motorcycle), (18, Kind::Emergency), (29, Kind::OffRoad), (21, Kind::Car)] {
+            assert_eq!(s.kind_of(unknown, Some(class)), kind, "class {class}");
+        }
+        assert_eq!(s.kind_of(model_key("dubsta"), Some(29)), Kind::Suv);
+        assert_eq!(s.kind_of(model_key("seashark"), Some(14)), Kind::JetSki);
+        // A build without the command: as before.
+        assert_eq!(s.kind_of(model_key("dubsta"), None), Kind::Suv);
+        assert_eq!(s.kind_of(model_key("buzzard"), None), Kind::Helicopter);
+        assert_eq!(s.kind_of(unknown, None), Kind::Car);
+    }
 }

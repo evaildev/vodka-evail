@@ -802,6 +802,28 @@ pub fn game_movie_get(m: &GameMovie, path: &str) -> Result<Out, CallError> {
     }
 }
 
+/// Calls an ActionScript function of one of the game's movies (`"root.hitTestPoint"`). With `keep` the
+/// result is put into the variable at that path too, before it is let go.
+pub fn game_movie_call(m: &GameMovie, path: &str, args: &[Arg<'_>], keep: Option<&str>) -> Result<Out, CallError> {
+    let path = CString::new(path).map_err(|_| CallError::BadPath)?;
+    let keep = keep.map(|k| CString::new(k).map_err(|_| CallError::BadPath)).transpose()?;
+    let (vals, _strings) = values(args);
+    let mut out = Value::empty();
+    // SAFETY: as in `game_movie_get`; the arguments and the result live across the calls.
+    unsafe {
+        let (mgr, root) = game_movie_root(m)?;
+        let table = rd::<usize>(root);
+        let invoke: extern "C" fn(usize, *const c_char, *mut Value, *const Value, u32) -> bool = core::mem::transmute(rd::<usize>(table + mv::VT_INVOKE));
+        let set: extern "C" fn(usize, *const c_char, *const Value, u32) -> bool = core::mem::transmute(rd::<usize>(table + mv::VT_SET_VARIABLE));
+        let ok = ui_locked(mgr, || {
+            let ok = invoke(root, path.as_ptr(), &mut out, vals.as_ptr(), vals.len() as u32);
+            ok && keep.as_ref().is_none_or(|k| set(root, k.as_ptr(), &out, 1))
+        });
+        let got = out.take();
+        if ok { Ok(got) } else { Err(CallError::Failed) }
+    }
+}
+
 /// Sets an ActionScript variable of one of the game's movies.
 pub fn game_movie_set(m: &GameMovie, path: &str, value: Arg<'_>) -> Result<(), CallError> {
     // SAFETY: as in `game_movie_get`.

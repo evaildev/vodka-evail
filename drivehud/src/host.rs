@@ -92,6 +92,11 @@ const NAV_TURN_AT: usize = 1760;
 const METERS: usize = 1764;
 /// To the mod: what runs beside DriveHUD (`beside`): bit 0 x3GPS, bit 1 its arrows on the road.
 const BESIDE: usize = 1772;
+/// Where the gauge cannot see what the game shows in its corner (2026-12-23, zrox `speedo::corner`): to
+/// the mod, the corner's left edge in ten-thousandths of the width (0: not now), and from it, the upper
+/// edge of what is there in ten-thousandths of the height (0: nothing).
+const CORNER_ASK: usize = 1776;
+const CORNER_TOP: usize = 1780;
 /// The hazard lights' bit in [`SPEED_FUNCS`], and half their blink.
 const HAZARD: u32 = 2;
 const BLINK: Duration = Duration::from_millis(420);
@@ -99,6 +104,10 @@ const BLINK: Duration = Duration::from_millis(420);
 const MAP_DAY: std::ops::Range<u32> = 7 * 60 + 15..19 * 60 + 30;
 /// d-pad left held this long: the game's vehicle menu is open (a tap changes the station).
 const VEHICLE_MENU_HOLD: Duration = Duration::from_millis(250);
+/// d-pad up held this long: the choices of what to say come up.
+const TALK_HOLD: Duration = Duration::from_millis(150);
+/// What one can say to somebody shows while d-pad up is held, and goes this long after.
+const TALK_LINGERS: Duration = Duration::from_millis(500);
 /// The speedometer's count stood still this long: hidden (a load, the pause menu).
 const SPEED_STALE: Duration = Duration::from_millis(1000);
 const INPUT_KEY: u32 = 0;
@@ -128,12 +137,19 @@ fn word(offset: usize) -> &'static AtomicU32 {
 /// bindings.ini is).
 pub fn start(play: &std::path::Path) {
     ON.store(true, Ordering::Release);
-    let old = play.join("evail-taster.ini");
-    let keys_file = if !play.join("evail-keys.ini").exists() && old.exists() { old } else { play.join("evail-keys.ini") };
+    let keys_file = keys_file(play, crate::log::own_folder().as_deref());
     let _ = KEYS_FILE.set(keys_file.clone());
     let bound = load_keys(&keys_file);
     crate::log!("host: {} opens the menu; {} key(s) from {}", key_name(menu_vk()), bound.len(), keys_file.display());
     lock().keys = bound;
+}
+
+/// The file the keys are in: `evail-keys.ini` in the play folder or, with the other mods' settings,
+/// beside `drivehud.dll`; else the older `evail-taster.ini`; with none of them, the first is made.
+fn keys_file(play: &std::path::Path, own: Option<&std::path::Path>) -> PathBuf {
+    let first = play.join("evail-keys.ini");
+    let others = [own.map(|o| o.join("evail-keys.ini")), Some(play.join("evail-taster.ini"))];
+    if first.exists() { first } else { others.into_iter().flatten().find(|p| p.exists()).unwrap_or(first) }
 }
 
 /// The play folder: where bindings.ini and evail-keys.ini are, one up from vodka.exe when it sits
@@ -521,6 +537,11 @@ struct State {
     pad_before: u32,
     /// Left, or the pad's d-pad left, is held (the game's vehicle menu).
     left_held: bool,
+    /// The pad's d-pad up, or its keys, is held (what one can say to somebody), and since when and
+    /// until when that shows.
+    up_held: bool,
+    talk_held: Option<Instant>,
+    talk_until: Option<Instant>,
     /// The menu was last worked from a pad: its bottom line shows the pad's buttons.
     pad_used: bool,
     /// A pad's button came once (said in the log).
@@ -598,7 +619,8 @@ pub fn poll() {
         s.view_seq = seq;
         s.view = parse_view(&text);
     }
-    let open = alive && word(MENU_OPEN).load(Ordering::Acquire) != 0 && s.view.open;
+    // While no picture reaches DriveHUD, a menu could not be seen: the keys stay the game's.
+    let open = alive && word(MENU_OPEN).load(Ordering::Acquire) != 0 && s.view.open && !crate::screen::present::silent();
     if alive && !s.checked {
         s.checked = true;
         first_look(&mut s);
@@ -628,6 +650,7 @@ pub fn poll() {
     let pressed: Vec<u8> = held.iter().copied().filter(|vk| !s.held.contains(vk) && !(back && keys.contains(vk))).collect();
     s.held = held.clone();
     s.left_held = keys.contains(&0x25) || pad_buttons & DPAD_LEFT != 0;
+    s.up_held = !open && (pad_buttons & UP != 0 || !keys.is_empty() && crate::bindings::now().holds("DpadUp", &keys));
     let shift = held.iter().any(|vk| matches!(vk, 0x10 | 0xA0 | 0xA1));
     crate::screen::set_gauge_layout(word(LAYOUT).load(Ordering::Acquire));
     crate::screen::set_gauge_day(word(CLOCK).load(Ordering::Acquire).checked_sub(1).is_some_and(|m| MAP_DAY.contains(&m)));
@@ -734,7 +757,8 @@ pub fn poll() {
 /// Evail's speedometer: the trainer's reading while it writes one, drawn in the lower right
 /// corner when what it shows changes. It fades by itself for what the game shows there
 /// (`crate::screen::gauge_steps_aside`); where it cannot see that (a 4K output), it is hidden
-/// while the game's own vehicle menu is held open (its card sits in the same corner).
+/// while the game's own vehicle menu is held open (its card sits in the same corner), or the choices
+/// of what to say to somebody.
 fn speedometer(s: &mut State, now: Instant) {
     let beat = word(SPEED_BEAT).load(Ordering::Acquire);
     if beat != s.speed_beat {
@@ -752,10 +776,20 @@ fn speedometer(s: &mut State, now: Instant) {
             g.keys = key_hints(kind, own, &s.keys, word(SPEED_FUNCS).load(Ordering::Relaxed));
         }
     }
+    let ask = crate::screen::corner_to_ask();
+    word(CORNER_ASK).store(ask.map_or(0, |x| ((x * 10_000.0) as u32).max(1)), Ordering::Relaxed);
+    let top = word(CORNER_TOP).load(Ordering::Relaxed);
+    crate::screen::corner_told((ask.is_some() && top != 0).then(|| top as f32 / 10_000.0));
     // The game's vehicle menu opens on a held d-pad left: Left here, the pad's too (PAD_KEYS).
     let menu_key = s.left_held;
     s.menu_held = if menu_key { s.menu_held.or(Some(now)) } else { None };
-    let in_menu = s.menu_held.is_some_and(|t| now.duration_since(t) >= VEHICLE_MENU_HOLD) && !crate::screen::gauge_steps_aside();
+    // What one can say to somebody (issue 14): as many choices as reach up into the gauge.
+    s.talk_held = if s.up_held { s.talk_held.or(Some(now)) } else { None };
+    if s.talk_held.is_some_and(|t| now.duration_since(t) >= TALK_HOLD) {
+        s.talk_until = Some(now + TALK_LINGERS);
+    }
+    let held = s.menu_held.is_some_and(|t| now.duration_since(t) >= VEHICLE_MENU_HOLD) || s.talk_until.is_some_and(|t| now < t);
+    let in_menu = held && !crate::screen::gauge_steps_aside();
     let fresh = s.speed_at.is_some_and(|t| now.duration_since(t) < SPEED_STALE);
     let shown = if fresh && !in_menu { s.speed_read.clone() } else { None };
     if shown != s.speed_shown {
@@ -1287,6 +1321,22 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         }
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing left beside it");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_key_file_may_lie_with_the_mods() {
+        let dir = std::env::temp_dir().join(format!("drivehud-keys-where-{}", std::process::id()));
+        let mods = dir.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        let at = || keys_file(&dir, Some(&mods));
+        assert_eq!(at(), dir.join("evail-keys.ini"), "made there when there is none");
+        std::fs::write(dir.join("evail-taster.ini"), "").unwrap();
+        assert_eq!(at(), dir.join("evail-taster.ini"));
+        std::fs::write(mods.join("evail-keys.ini"), "").unwrap();
+        assert_eq!(at(), mods.join("evail-keys.ini"));
+        std::fs::write(dir.join("evail-keys.ini"), "").unwrap();
+        assert_eq!(at(), dir.join("evail-keys.ini"), "the play folder's first");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1281,6 +1281,21 @@ mod pad_share {
     const METERS: usize = 1764;
     const BESIDE: usize = 1772;
     const BESIDE_ARROWS: u32 = 2;
+    // 2026-12-23 (crate::speedo::corner): from the host, the left edge of the corner it wants looked at
+    // (ten-thousandths of the width, 0 not now); to it, the upper edge of what the game shows there
+    // (ten-thousandths of the height, 0 nothing).
+    const CORNER_ASK: usize = 1776;
+    const CORNER_TOP: usize = 1780;
+
+    /// The left edge the host asks from.
+    pub fn corner_asked(page: usize) -> u32 {
+        word(page, CORNER_ASK).load(Ordering::Relaxed)
+    }
+
+    /// Publishes the upper edge.
+    pub fn write_corner(page: usize, top: u32) {
+        word(page, CORNER_TOP).store(top, Ordering::Relaxed);
+    }
 
     /// Publishes the meters ([`super::meters_word`]).
     pub fn write_meters(page: usize, meters: u32) {
@@ -1391,6 +1406,19 @@ pub fn publish_meters(m: crate::speedo::Meters) {
 /// Whether another mod lays arrows on the road (crate::speedo::arrows_elsewhere).
 pub fn arrows_elsewhere() -> bool {
     pad_share::found().is_some_and(pad_share::arrows_beside)
+}
+
+/// The left edge of the corner the host wants looked at (crate::speedo::corner_asked).
+pub fn corner_asked() -> Option<f32> {
+    let left = pad_share::found().filter(|&p| pad_share::host_draws(p)).map(pad_share::corner_asked)?;
+    (1..10_000).contains(&left).then(|| left as f32 / 10_000.0)
+}
+
+/// What the game shows there (crate::speedo::corner).
+pub fn publish_corner(top: Option<f32>) {
+    if let Some(p) = pad_share::found().filter(|&p| pad_share::host_draws(p)) {
+        pad_share::write_corner(p, top.map_or(0, |t| (t.clamp(0.0, 1.0) * 10_000.0) as u32));
+    }
 }
 
 /// The GPS route above the gauge (crate::speedo::directions).

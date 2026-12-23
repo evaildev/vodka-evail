@@ -39,6 +39,14 @@ pub fn vehicle_top_speed(g: &Game<'_>, veh: ScriptHandle) -> Option<f32> {
     entity_to_f32(g, 0x6EAD_60F4_01AD_0CBB, veh, None).filter(|v| *v > 1.0 && *v < 400.0) // GET_VEHICLE_ESTIMATED_MAX_SPEED
 }
 
+/// The vehicle's class in the game's own list (GET_VEHICLE_CLASS).
+pub fn vehicle_class(g: &Game<'_>, veh: ScriptHandle) -> Option<i32> {
+    let mut a = Args::new();
+    a.handle(veh);
+    // SAFETY: a vehicle, as the command takes it.
+    Some(unsafe { g.call_by_hash(0xB9A1_D69F_41F0_839E, &a, 1) }?.i32())
+}
+
 /// Whether the screen is black (2026-12-22): between two places, or before the game shows.
 pub fn faded_out(g: &Game<'_>) -> bool {
     // SAFETY: IS_SCREEN_FADED_OUT takes nothing and answers a bool.

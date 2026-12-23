@@ -153,7 +153,7 @@ fn style(kind: u32) -> (Family, &'static str, Col, Col) {
         14 => (Family::Boat, "JET SKI", rgb(40, 198, 230), rgb(196, 140, 255)),
         15 => (Family::Aircraft, "HELICOPTER", rgb(100, 170, 255), rgb(212, 236, 255)),
         16 => (Family::Aircraft, "PLANE", rgb(100, 170, 255), rgb(255, 214, 140)),
-        _ => (Family::Car, "CAR", rgb(110, 190, 255), rgb(226, 236, 255)),
+        _ => (Family::Car, "CAR", rgb(84, 140, 255), rgb(112, 228, 255)),
     }
 }
 

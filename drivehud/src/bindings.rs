@@ -216,6 +216,12 @@ impl Bindings {
             .collect()
     }
 
+    /// Whether one of the keys `held` is the control `control` (`DpadUp`).
+    pub fn holds(&self, control: &str, held: &[u8]) -> bool {
+        let Some(label) = CONTROLS.iter().find(|c| c.key.eq_ignore_ascii_case(control)).map(|c| c.label.split(" (").next().unwrap_or(c.label)) else { return false };
+        held.iter().any(|&vk| self.game_controls(vk).contains(&label))
+    }
+
     /// The first key of a control (`Headlights`), if it has one.
     pub fn first_key(&self, control: &str) -> Option<String> {
         if !self.enabled {

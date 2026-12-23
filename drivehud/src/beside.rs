@@ -92,15 +92,51 @@ fn path_of(module: HMODULE) -> Option<PathBuf> {
 /// The DLLs of the process that came from the play folder (the port's own, mods, injectors), by
 /// name: from a folder `mods` first, then the rest.
 pub fn dlls(play: &Path) -> (Vec<String>, Vec<String>) {
+    sorted(play, modules().into_iter())
+}
+
+/// The files of all DLLs in the process.
+fn modules() -> Vec<PathBuf> {
     let mut modules = vec![std::ptr::null_mut(); 1024];
     let mut bytes = 0u32;
     // SAFETY: a buffer of the size given; our own process.
     let ok = unsafe { EnumProcessModules(GetCurrentProcess(), modules.as_mut_ptr(), (modules.len() * size_of::<HMODULE>()) as u32, &mut bytes) };
     if ok == 0 {
-        return Default::default();
+        return Vec::new();
     }
     modules.truncate(bytes as usize / size_of::<HMODULE>());
-    sorted(play, modules.into_iter().filter_map(path_of))
+    modules.into_iter().filter_map(path_of).collect()
+}
+
+/// Overlays that lie in Windows' own folders, by the start of their names.
+const IN_WINDOWS: [&str; 4] = ["nvspcap", "nvpresent", "nvcamera", "amdihk"];
+
+/// The DLLs of other programs in the process (overlays, recorders), by name: from neither the play
+/// folder nor Windows.
+fn foreign(play: &Path, windows: &str, paths: impl Iterator<Item = PathBuf>) -> Vec<String> {
+    let folder = |p: &str| format!("{}\\", p.to_lowercase().trim_end_matches('\\'));
+    let (play, windows) = (folder(&play.to_string_lossy()), folder(windows));
+    let mut names: Vec<String> = paths
+        .filter(|p| {
+            let (path, name) = (p.to_string_lossy().to_lowercase(), p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default());
+            !path.starts_with(&play) && !name.ends_with(".exe") && (!path.starts_with(&windows) || IN_WINDOWS.iter().any(|n| name.starts_with(n)))
+        })
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup();
+    names
+}
+
+/// Says in the log what other programs have in the process, when it is not what was said last.
+pub fn say_foreign() {
+    static SAID: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+    let names = foreign(&crate::host::play_folder().unwrap_or_default(), &std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()), modules().into_iter());
+    let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if said.as_ref() != Some(&names) {
+        crate::log!("beside: other programs' DLLs: {}", if names.is_empty() { "none".into() } else { names.join(", ") });
+        *said = Some(names);
+    }
 }
 
 fn sorted(play: &Path, paths: impl Iterator<Item = PathBuf>) -> (Vec<String>, Vec<String>) {
@@ -148,6 +184,20 @@ mod tests {
         let (mods, others) = sorted(Path::new(r"C:\Play\vodka"), paths.iter().map(PathBuf::from));
         assert_eq!(mods, ["ViceHook.dll", "zrox_speedometer.dll"]);
         assert_eq!(others, ["dxgi.dll"]);
+    }
+
+    #[test]
+    fn other_programs_are_named() {
+        let paths = [
+            r"C:\Play\vodka\bin\vodka.exe",
+            r"C:\Play\vodka\mods\drivehud.dll",
+            r"C:\Windows\System32\dxgi.dll",
+            r"C:\WINDOWS\system32\nvspcap64.dll",
+            r"C:\Program Files (x86)\Steam\GameOverlayRenderer64.dll",
+            r"C:\Users\Somebody\AppData\Local\Discord\DiscordHook64.dll",
+        ];
+        let names = foreign(Path::new(r"C:\Play\vodka"), r"C:\Windows", paths.iter().map(PathBuf::from));
+        assert_eq!(names, ["DiscordHook64.dll", "GameOverlayRenderer64.dll", "nvspcap64.dll"]);
     }
 
     #[test]

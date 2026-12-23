@@ -9,10 +9,11 @@
 //! row for each vehicle function. Tab on a function's row gives it a key (the host keeps the keys in
 //! `evail-keys.ini`); on the first start the functions get 1 to 7 where the game leaves them free.
 
-#![no_std]
+#![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
 
+mod corner;
 mod functions;
 mod gauge;
 mod natives;
@@ -87,6 +88,7 @@ const FUNCTIONS: [(&str, &str, u32); 7] = [
     ("Engine", "Starts or stops the engine. A stopped engine stays off.", functions::ENGINE),
 ];
 
+#[cfg(not(test))]
 zrox::register!(register);
 
 fn register(m: &mut Mod) {
@@ -130,6 +132,7 @@ fn register(m: &mut Mod) {
         // As often as the game lets it: the gear and the revs change fast.
         let mut gauge = gauge::State::default();
         let mut route = route::State::default();
+        let mut corner = corner::State::default();
         g.every(1, move |g| {
             let clean = CLEAN.load(Relaxed);
             let show = gauge::Show {
@@ -144,6 +147,7 @@ fn register(m: &mut Mod) {
             if gauge::step(g, &mut gauge, &show).is_err() {
                 zrox::speedo::show(None);
             }
+            corner::step(g, &mut corner);
             Ok(Flow::Continue)
         });
         Ok(())

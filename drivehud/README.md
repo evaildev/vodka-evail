@@ -11,7 +11,8 @@ it does not change `vodka.exe`.
   interface where it can, and aside for what the game shows in that corner.
 - `minhook`: MinHook (BSD-2-Clause, `minhook/LICENSE.txt`), the hooks. Changed here: a hook goes in without
   halting the other threads (`EnableHookLive` in `hook.c`), since two mods that halt them at the same
-  moment halt each other and the game never starts.
+  moment halt each other and the game never starts; and it can be written again where another program
+  took it out (`MH_WriteHookAgain`).
 - `examples/testapp.rs`: a window that draws the HUD without the game (`DRIVEHUD_DEMO=1`).
 
 Build it with `build.ps1` one folder up.

@@ -119,6 +119,13 @@ impl<'g> Vehicle<'g> {
         unsafe { zrox_rt::engine::vehicle_drivetrain(veh) }
     }
 
+    /// How many forward gears it has (1 in most electric cars). `None` for vehicles without a gearbox.
+    pub fn forward_gears(&self) -> Option<i32> {
+        let veh = self.live().ok()?;
+        // SAFETY: as in `drivetrain`.
+        unsafe { zrox_rt::engine::vehicle_forward_gears(veh) }
+    }
+
     /// Where the automatic gearbox plans its next upshift, in rpm (it moves with the throttle; the
     /// redline of [`Vehicle::drivetrain`] does not). `None` for vehicles without a gearbox.
     pub fn shift_rpm(&self) -> Option<f32> {
