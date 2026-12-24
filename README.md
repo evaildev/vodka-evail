@@ -5,7 +5,7 @@
 **Evail's DriveHUD** is a speedometer and GPS HUD mod for GTA VI on PC:
 a speedometer in four styles, your GPS route next to it and out in the world, a key panel for the
 vehicle's functions and a small settings menu of its own (F3). It is a mod for
-[vodka](https://vodka.build/) and [larp-more-better](https://github.com/larp-more-better/larp-more-better): one file, `drivehud.dll`, in the `mods` folder.
+vodka and [larp-more-better](https://github.com/larp-more-better/larp-more-better): one file, `drivehud.dll`, in the `mods` folder.
 It replaces none of their files, so it works beside other mods and goes on working after an update.
 
 It is not a mod menu: no spawning and no cheats, only what you see while driving and the vehicle's own functions.
@@ -111,7 +111,7 @@ Another mod that is not here will most likely work too, it has just not been tri
 
 ## Download (no building)
 
-1. Install [vodka](https://vodka.build/) or [larp-more-better](https://github.com/larp-more-better/larp-more-better/releases) the normal way, and check that the game runs.
+1. Install vodka or [larp-more-better](https://github.com/larp-more-better/larp-more-better/releases) the normal way, and check that the game runs.
 2. Download the zip from this repository's [Releases](https://github.com/evaildev/vodka-evail/releases) and unzip it to a folder.
 3. Double-click **`install.cmd`**. It finds vodka and larp-more-better, or asks for the folder, and puts `drivehud.dll` in the `mods` folder there. Nothing else is changed.
 4. Start the game as usual and get in a vehicle. **F3** opens the menu (on a controller: hold the right stick in, then press d-pad down).
