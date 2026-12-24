@@ -43,9 +43,14 @@ pub fn own_folder() -> Option<PathBuf> {
 
 /// Where DriveHUD's files go when its own folder takes none: `%LOCALAPPDATA%\DriveHUD`, made here.
 pub fn spare_folder() -> Option<PathBuf> {
-    let folder = PathBuf::from(std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?).join("DriveHUD");
+    let folder = spare_path()?;
     std::fs::create_dir_all(&folder).ok()?;
     Some(folder)
+}
+
+/// The same, not made.
+pub fn spare_path() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?).join("DriveHUD"))
 }
 
 /// `text` with the player's own folder (`C:\Users\<name>`) written as `%USERPROFILE%`: people send

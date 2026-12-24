@@ -13,6 +13,7 @@ pub mod host;
 pub mod input;
 pub mod log;
 pub mod screen;
+pub mod settings;
 
 use std::time::{Duration, Instant};
 

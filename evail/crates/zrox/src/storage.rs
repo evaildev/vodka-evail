@@ -10,10 +10,12 @@
 //!   [`Game::mod_files`]).
 //!
 //! Paths given to these calls are relative to that folder: `a.txt` or `data/a.txt`; `..`, drive
-//! letters and absolute paths are refused. Files go through the game's own file imports.
+//! letters and absolute paths are refused. Files go through the game's own file imports, and the
+//! store of a mod whose host keeps a copy of it there too ([`host_store`]).
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use zrox_rt::config::{self, Config, SECTION_KEYS, SECTION_MOD};
 use zrox_rt::math::Vec3;
@@ -29,6 +31,85 @@ const STORE_HEADER: &str = "# Z-ROX store 1";
 pub const STORE_SAVE_DELAY_MS: u64 = 1000;
 /// The largest file [`Game::read_mod_file`] reads.
 pub const MAX_FILE: usize = 16 << 20;
+
+/// Fills `buf` (`len` bytes) with the host's copy of the store and returns its length; below 0:
+/// there is none.
+pub type HostRead = unsafe extern "C" fn(buf: *mut u8, len: usize) -> isize;
+/// Keeps a copy of the store (`len` bytes at `data`); 0: it could not. `game`: 1 when the game's
+/// folder took the store, 0 when it did not.
+pub type HostWrite = unsafe extern "C" fn(data: *const u8, len: usize, game: i32) -> i32;
+/// Told once which store counts: [`FROM_NONE`], [`FROM_GAME`] or [`FROM_COPY`].
+pub type HostChose = extern "C" fn(from: i32);
+pub const FROM_NONE: i32 = 0;
+pub const FROM_GAME: i32 = 1;
+pub const FROM_COPY: i32 = 2;
+/// The largest store a host hands over.
+const HOST_STORE_MAX: usize = 64 << 10;
+/// How many times the store was saved, in the store itself (with a host only): of the two, the one
+/// saved most often is the newest.
+const SAVES_KEY: &str = "_saves";
+static HOST_READ: AtomicUsize = AtomicUsize::new(0);
+static HOST_WRITE: AtomicUsize = AtomicUsize::new(0);
+static HOST_CHOSE: AtomicUsize = AtomicUsize::new(0);
+
+/// The host keeps a copy of this mod's store from now on (the exported `zrox_host_store`): the
+/// game's folder can be one nothing can be written in. Called before the mod's first hook call. The
+/// store in the game's folder stays the one that counts unless the copy is newer.
+pub fn host_store(read: HostRead, write: HostWrite, chose: HostChose) {
+    HOST_READ.store(read as usize, Ordering::Release);
+    HOST_WRITE.store(write as usize, Ordering::Release);
+    HOST_CHOSE.store(chose as usize, Ordering::Release);
+}
+
+fn host_read() -> Option<Vec<u8>> {
+    let f = HOST_READ.load(Ordering::Acquire);
+    if f == 0 {
+        return None;
+    }
+    // SAFETY: `host_store` put a `HostRead` there.
+    let f = unsafe { core::mem::transmute::<usize, HostRead>(f) };
+    let mut buf = alloc::vec![0u8; HOST_STORE_MAX];
+    // SAFETY: our buffer and its length.
+    let n = usize::try_from(unsafe { f(buf.as_mut_ptr(), buf.len()) }).ok()?;
+    if n == 0 || n > buf.len() {
+        return None;
+    }
+    buf.truncate(n);
+    Some(buf)
+}
+
+fn host_chose(from: i32) {
+    let f = HOST_CHOSE.load(Ordering::Acquire);
+    if f != 0 {
+        // SAFETY: `host_store` put a `HostChose` there.
+        unsafe { core::mem::transmute::<usize, HostChose>(f)(from) };
+    }
+}
+
+/// The store that counts, of the one in the game's folder and the host's copy; where it is from,
+/// and its unreadable lines.
+fn newer(game: Option<Vec<u8>>, copy: Option<Vec<u8>>) -> (StoreData, i32, usize) {
+    let parse = |b: Vec<u8>| {
+        let (data, bad) = StoreData::parse(&String::from_utf8_lossy(&b));
+        (saves(&data), data, bad)
+    };
+    match (game.map(parse), copy.map(parse)) {
+        (Some(g), Some(c)) if c.0 > g.0 => (c.1, FROM_COPY, c.2),
+        (Some(g), _) => (g.1, FROM_GAME, g.2),
+        (None, Some(c)) => (c.1, FROM_COPY, c.2),
+        (None, None) => (StoreData::default(), FROM_NONE, 0),
+    }
+}
+
+fn saves(data: &StoreData) -> u64 {
+    data.get(SAVES_KEY).and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
+fn host_write(data: &[u8], game: bool) -> bool {
+    let f = HOST_WRITE.load(Ordering::Acquire);
+    // SAFETY: `host_store` put a `HostWrite` there; the bytes are readable for the call.
+    f != 0 && data.len() <= HOST_STORE_MAX && unsafe { core::mem::transmute::<usize, HostWrite>(f)(data.as_ptr(), data.len(), i32::from(game)) } != 0
+}
 
 /// What the runtime keeps for the storage calls. Lives in the runtime's `State`.
 #[derive(Default)]
@@ -67,8 +148,8 @@ impl Storage {
 
     fn store(&mut self) -> &mut StoreData {
         if self.store.is_none() {
-            let text = read(&self.package, STORE_FILE).map(|b| String::from_utf8_lossy(&b).into_owned());
-            let (data, bad) = StoreData::parse(text.as_deref().unwrap_or(""));
+            let (data, from, bad) = newer(read(&self.package, STORE_FILE), host_read());
+            host_chose(from);
             if bad > 0 {
                 crate::log!("store: {bad} unreadable line(s) in {STORE_FILE} ignored");
             }
@@ -78,8 +159,13 @@ impl Storage {
     }
 
     fn save_store(&mut self) -> Result<()> {
+        if HOST_WRITE.load(Ordering::Acquire) != 0 {
+            let n = saves(self.store()).saturating_add(1);
+            self.store().set(SAVES_KEY, &n.to_string());
+        }
         let text = self.store().to_text();
-        write(&self.package, STORE_FILE, text.as_bytes())
+        let game = write(&self.package, STORE_FILE, text.as_bytes());
+        if host_write(text.as_bytes(), game.is_ok()) { Ok(()) } else { game }
     }
 }
 
@@ -119,7 +205,7 @@ fn read(package: &str, rel: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 fn read(_: &str, _: &str) -> Option<Vec<u8>> {
-    None
+    GAME.with_borrow(|g| g.clone()).filter(|b| !b.is_empty())
 }
 
 /// The folders that must exist to write `rel` in the mod's folder, outermost first: Windows makes
@@ -163,10 +249,21 @@ fn list(package: &str, rel: &str) -> Vec<zrox_rt::sys::DirEntry> {
     zrox_rt::sys::list_dir(&full_path(package, rel)).unwrap_or_default()
 }
 
-// Host tests have no game to reach files through.
+// Host tests have no game to reach files through; a test can put a store in its place.
 #[cfg(test)]
-fn write(_: &str, _: &str, _: &[u8]) -> Result<()> {
-    Err(Error::Io("no files in host tests"))
+std::thread_local! {
+    /// The game's folder: `None` takes nothing, else the store in it (empty: none yet).
+    static GAME: core::cell::RefCell<Option<Vec<u8>>> = const { core::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+fn write(_: &str, _: &str, data: &[u8]) -> Result<()> {
+    GAME.with_borrow_mut(|g| match g {
+        Some(b) => {
+            *b = data.to_vec();
+            Ok(())
+        }
+        None => Err(Error::Io("no files in host tests")),
+    })
 }
 #[cfg(test)]
 fn delete(_: &str, _: &str) -> bool {
@@ -555,6 +652,71 @@ impl<'r> Game<'r> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_host_keeps_a_copy_of_the_store() {
+        use std::sync::Mutex;
+        static KEPT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+        static FROM: Mutex<i32> = Mutex::new(-1);
+        static IN_GAME: Mutex<i32> = Mutex::new(-1);
+        extern "C" fn chose(from: i32) {
+            *FROM.lock().unwrap() = from;
+        }
+        unsafe extern "C" fn read(buf: *mut u8, len: usize) -> isize {
+            let k = KEPT.lock().unwrap();
+            if k.is_empty() || k.len() > len {
+                return -1;
+            }
+            // SAFETY: the test's caller hands a buffer of `len` bytes.
+            unsafe { core::ptr::copy_nonoverlapping(k.as_ptr(), buf, k.len()) };
+            k.len() as isize
+        }
+        unsafe extern "C" fn write(data: *const u8, len: usize, game: i32) -> i32 {
+            *IN_GAME.lock().unwrap() = game;
+            // SAFETY: as above.
+            *KEPT.lock().unwrap() = unsafe { core::slice::from_raw_parts(data, len) }.to_vec();
+            1
+        }
+        let new = || Storage::new("evail-speedometer", Config::default(), Config::default());
+        let game = |b: Option<&[u8]>| GAME.with_borrow_mut(|g| *g = b.map(<[u8]>::to_vec));
+        let (from, in_game) = (|| *FROM.lock().unwrap(), || *IN_GAME.lock().unwrap());
+        // Without a host only the game's folder counts.
+        assert!(new().save_store().is_err());
+        host_store(read, write, chose);
+
+        // A game's folder that takes nothing: the copy has the choices at the next start.
+        let mut a = new();
+        assert_eq!((a.store().get("size"), from()), (None, FROM_NONE), "nothing kept yet");
+        a.store().set("size", "125");
+        a.save_store().unwrap();
+        assert_eq!(in_game(), 0);
+        assert_eq!((new().store().get("size"), from()), (Some("125"), FROM_COPY));
+
+        // One that has an older store and takes nothing new: the copy is newer.
+        assert_eq!(newer(Some(b"size\t75\n".to_vec()), Some(KEPT.lock().unwrap().clone())).0.get("size"), Some("125"));
+
+        // One that takes it: the store is there, as before, and the copy too.
+        KEPT.lock().unwrap().clear();
+        game(Some(b"# Z-ROX store 1\nsize\t75\nstyle\t2\n"));
+        let mut b = new();
+        assert_eq!((b.store().get("size"), from()), (Some("75"), FROM_GAME), "from an older version");
+        b.store().set("size", "150");
+        b.save_store().unwrap();
+        assert_eq!(in_game(), 1);
+        assert_eq!((new().store().get("size"), new().store().get("style"), from()), (Some("150"), Some("2"), FROM_GAME));
+
+        // Another port with its own copy changed the game's folder since: that one is newer.
+        let old = KEPT.lock().unwrap().clone();
+        let mut c = new();
+        c.store().set("size", "100");
+        c.save_store().unwrap();
+        *KEPT.lock().unwrap() = old;
+        assert_eq!((new().store().get("size"), from()), (Some("100"), FROM_GAME));
+
+        // The game's folder lost it between two starts.
+        game(Some(b""));
+        assert_eq!((new().store().get("size"), from()), (Some("150"), FROM_COPY));
+    }
 
     #[test]
     fn the_mods_folder_is_made_first() {

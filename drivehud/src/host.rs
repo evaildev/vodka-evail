@@ -18,6 +18,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::draw::{ListKind, ListMenu, ListRow};
+use crate::screen::aside::Held;
 use crate::input::{A, B, DPAD_DOWN as DOWN, DPAD_LEFT, DPAD_UP as UP, LEFT_SHOULDER, RIGHT_SHOULDER, RIGHT_THUMB as RIGHT_STICK};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_CHAR, MapVirtualKeyW};
 
@@ -755,10 +756,9 @@ pub fn poll() {
     }
 
 /// Evail's speedometer: the trainer's reading while it writes one, drawn in the lower right
-/// corner when what it shows changes. It fades by itself for what the game shows there
-/// (`crate::screen::gauge_steps_aside`); where it cannot see that (a 4K output), it is hidden
-/// while the game's own vehicle menu is held open (its card sits in the same corner), or the choices
-/// of what to say to somebody.
+/// corner when what it shows changes. It makes way by itself for what the game shows there; where it
+/// cannot see that (a 4K output) it is told what is held: the game's own vehicle menu (its card sits in
+/// the same corner), or the choices of what to say to somebody (`crate::screen::gauge_makes_way`).
 fn speedometer(s: &mut State, now: Instant) {
     let beat = word(SPEED_BEAT).load(Ordering::Acquire);
     if beat != s.speed_beat {
@@ -788,8 +788,14 @@ fn speedometer(s: &mut State, now: Instant) {
     if s.talk_held.is_some_and(|t| now.duration_since(t) >= TALK_HOLD) {
         s.talk_until = Some(now + TALK_LINGERS);
     }
-    let held = s.menu_held.is_some_and(|t| now.duration_since(t) >= VEHICLE_MENU_HOLD) || s.talk_until.is_some_and(|t| now < t);
-    let in_menu = held && !crate::screen::gauge_steps_aside();
+    let held = if s.menu_held.is_some_and(|t| now.duration_since(t) >= VEHICLE_MENU_HOLD) {
+        Held::Card
+    } else if s.talk_until.is_some_and(|t| now < t) {
+        Held::Talk
+    } else {
+        Held::Nothing
+    };
+    let in_menu = !crate::screen::gauge_makes_way(held) && held != Held::Nothing;
     let fresh = s.speed_at.is_some_and(|t| now.duration_since(t) < SPEED_STALE);
     let shown = if fresh && !in_menu { s.speed_read.clone() } else { None };
     if shown != s.speed_shown {
@@ -917,6 +923,8 @@ fn read_gauge() -> crate::draw::gauge::Gauge {
         nitrous: meter(2),
         boosting: meters >> 24 & 1 != 0,
         route: (word(NAV_SHOW).load(Ordering::Acquire) == 1).then(read_route),
+        // The layout word's place (zrox `speedo::LOWER_LEFT`).
+        left: matches!(r(LAYOUT) & 0xFF, 3 | 4),
     }
 }
 

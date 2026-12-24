@@ -816,6 +816,19 @@ site!(
 pub const PLAYER_RUN_MULTIPLIER: usize = 0x1C0;
 pub const RUN_MULTIPLIER_MAX: f32 = 2.0;
 
+site!(
+    /// `bool Hud_PauseOrShopMenuShown()`: whether the game shows its pause menu or a shop's menu, asked
+    /// of its table of HUD components (`pause_menu`, joaat `0x01C4_6AD2`, then `shop_menu`,
+    /// `0x4CE0_2008`).
+    HUD_PAUSE_OR_SHOP_MENU, 0x0278_99B0, [0x56 0x48 0x83 0xec 0x20 0xe8 0x86 0xf1 0x73 0x02 0xe8 0x91 0xf1 0x73 0x02 0x0f 0xb7 0x50 0x28 0x48 0x8b 0x48 0x20 0x41 0xb8 0xd2 0x6a 0xc4 0x01 0x48 0x89 0xc6]);
+site!(
+    /// In a function that waits while the game is paused: `cmp byte [rip+X], 0 ... cmp byte [rip+Y], 1`,
+    /// X = [`PAUSED_BY_PLAYER`], Y = [`PAUSED_BY_MENU`].
+    PAUSED_READ, 0x0003_79F0, [0x48 0x83 0xec 0x28 0x80 0x3d 0xe5 0x68 0xb8 0x0a 0x00 0x75 0x12 0xe8 0x9e 0x3c 0xf4 0x04 0x84 0xc0 0x75 0x09 0x80 0x3d 0xd4 0x68 0xb8 0x0a 0x01 0x75 0x1d]);
+/// `u8`s: not 0 while the game is paused by the player, and by a menu.
+pub const PAUSED_BY_PLAYER: u32 = 0x0ABB_E2E0;
+pub const PAUSED_BY_MENU: u32 = 0x0ABB_E2E1;
+
 // --- World: clock, weather, time scale -------------------------------------------------------------------
 
 site!(
@@ -3178,6 +3191,8 @@ pub const SUPPORTED: Build = Build {
         BLIP_RADIUS_PROVIDER,
         WAYPOINT_SET,
         WAYPOINT_CLEAR,
+        HUD_PAUSE_OR_SHOP_MENU,
+        PAUSED_READ,
         CLOCK_SET_TIME,
         CLOCK_IS_PAUSED,
         WEATHER_INDEX,

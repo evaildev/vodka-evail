@@ -576,7 +576,11 @@ fn draw(this: *mut c_void) -> bool {
     super::aside::answer();
     // Drawn under the game's interface already ([`copy_resource`]), on this buffer or, with
     // Streamline's frame generation, on vodka's own: only the menu is left.
-    let under = UNDER.swap(0, Ordering::AcqRel) == back.as_raw() as usize || proxied_just_now();
+    if super::gauge_shown() {
+        PRESENTS.fetch_add(1, Ordering::AcqRel);
+    }
+    let on_top = on_top_now();
+    let under = UNDER.swap(0, Ordering::AcqRel) == back.as_raw() as usize || proxied_just_now() && !on_top;
     if under {
         UNDER_COUNT.fetch_add(1, Ordering::Relaxed);
         if !super::menu_shown() {
@@ -751,6 +755,47 @@ static UNDER_GPU: Mutex<Option<(usize, Gpu)>> = Mutex::new(None);
 static PENDING: AtomicUsize = AtomicUsize::new(0);
 static PENDING_LIST: AtomicUsize = AtomicUsize::new(0);
 
+/// The presents and the port's own pictures counted since the last time it was told from them whether
+/// frame generation makes pictures between those ([`count_picture`]), and what was told.
+static PRESENTS: AtomicU32 = AtomicU32::new(0);
+static PICTURES: AtomicU32 = AtomicU32::new(0);
+static MAKES_FRAMES: AtomicBool = AtomicBool::new(false);
+const COUNTED: u32 = 32;
+/// The gauge is drawn on each finished picture, those that frame generation makes too, and not on the one
+/// they are made from: a gauge in that is moved along with the road behind it, and leaves a faint copy
+/// (2026-12-24, at 60 km/h in 4K). Only while nothing of the game's is to lie over it (`aside::alone`).
+static ON_TOP: AtomicBool = AtomicBool::new(false);
+/// So many presents more are drawn on after that ends: the pictures made from the last bare one.
+static ON_TOP_LEFT: AtomicU32 = AtomicU32::new(0);
+
+/// Counts a picture the port put together, and says whether frame generation makes more of them: three
+/// presents for every two, on the average.
+fn count_picture() -> bool {
+    if PICTURES.fetch_add(1, Ordering::AcqRel) + 1 >= COUNTED {
+        PICTURES.store(0, Ordering::Release);
+        let presents = PRESENTS.swap(0, Ordering::AcqRel);
+        MAKES_FRAMES.store(presents >= COUNTED * 3 / 2, Ordering::Release);
+    }
+    MAKES_FRAMES.load(Ordering::Acquire)
+}
+
+/// Whether the gauge goes on the finished pictures from this one of the port's on.
+fn goes_on_top(on_top: bool) -> bool {
+    if ON_TOP.swap(on_top, Ordering::AcqRel) != on_top {
+        ON_TOP_LEFT.store(if on_top { 0 } else { 3 }, Ordering::Release);
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if on_top && !SAID.swap(true, Ordering::Relaxed) {
+            crate::log!("screen: frame generation is on: the gauge goes on each finished picture while nothing else is in its corner");
+        }
+    }
+    on_top
+}
+
+/// Whether this present's picture has no gauge in it, for one to be drawn on.
+fn on_top_now() -> bool {
+    ON_TOP.load(Ordering::Acquire) || ON_TOP_LEFT.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)).is_ok()
+}
+
 fn now_ms() -> u64 {
     crate::log::since_start().as_millis() as u64 + 1
 }
@@ -892,8 +937,11 @@ unsafe extern "system" fn copy_resource(list: *mut c_void, dst: *mut c_void, src
     let native = BACKS.iter().any(|b| b.load(Ordering::Acquire) == d);
     if native && src as usize == PROXY.load(Ordering::Acquire) && proxied_just_now() {
         // The finished picture on its way from the buffer the port drew it in: the gauge is on it, the
-        // game's interface over that (larp-more-better, with a queue of its own to present on).
-        UNDER.store(d, Ordering::Release);
+        // game's interface over that (larp-more-better, with a queue of its own to present on). Or it is
+        // not, and goes on at the present.
+        if !ON_TOP.load(Ordering::Acquire) {
+            UNDER.store(d, Ordering::Release);
+        }
         return;
     }
     if !native {
@@ -932,8 +980,9 @@ unsafe extern "system" fn copy_resource(list: *mut c_void, dst: *mut c_void, src
         *slot = Gpu::new(device.clone()).ok().map(|g| (device.as_raw() as usize, g));
     }
     let Some((_, gpu)) = slot.as_ref() else { return };
+    let on_top = !native && goes_on_top(count_picture() && super::aside::alone(std::time::Instant::now(), h));
     // The buffer is a copy destination right after the copy, as the drawing wants it.
-    if let Some(held) = super::record_gauge_under(gpu, list, back, format, w, h) {
+    if !on_top && let Some(held) = super::record_gauge_under(gpu, list, back, format, w, h) {
         let now = std::time::Instant::now();
         let mut kept = UNDER_HELD.lock().unwrap_or_else(PoisonError::into_inner);
         match kept.last().filter(|(_, last)| *last == held) {
@@ -942,7 +991,7 @@ unsafe extern "system" fn copy_resource(list: *mut c_void, dst: *mut c_void, src
             None => kept.keep(now, held, UNDER_KEPT, 16),
         }
     }
-    // The look's first copy of the corner, with the gauge on it (or gone), before the game's
+    // The look's first copy of the corner, with the gauge on it (or not), before the game's
     // interface goes over it; the second when vodka is done with the buffer ([`resource_barrier`]).
     if let Some((rect, room)) = super::look_rect([w, h])
         && super::aside::first(gpu, list, back, format, [w, h], rect, room)
@@ -1349,11 +1398,47 @@ mod tests {
             list.ResourceBarrier(&[transition(&titles, D3D12_RESOURCE_STATE_COPY_DEST, PRESENT_)]);
         });
         assert!(texels(&titles) == bare, "a texture of the title's was drawn on");
+        // Frame generation makes more pictures from the port's: with nothing else in the gauge's corner
+        // theirs stays bare, on its way too, and the present draws on each finished one.
+        super::super::aside::set_deaf(true);
+        MAKES_FRAMES.store(true, Ordering::Release);
+        PICTURES.store(0, Ordering::Release);
+        UNDER.store(0, Ordering::Release);
+        put(&own, &picture, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        assert!(texels(&own) == bare, "the gauge is in what more pictures are made from");
+        put(&back, &own, PRESENT_);
+        assert!(texels(&back) == bare && UNDER.load(Ordering::Acquire) == 0 && on_top_now(), "for the present to draw on");
+        // The game shows something there: under it again, and the last ones made without it are drawn on.
+        super::super::aside::set_deaf(false);
+        put(&own, &picture, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        assert!(texels(&own) != bare);
+        assert_eq!([on_top_now(), on_top_now(), on_top_now(), on_top_now()], [true, true, true, false]);
+        MAKES_FRAMES.store(false, Ordering::Release);
         crate::screen::hide_speed();
         set_backs(&[]);
         for at in [&OUT_W, &OUT_H] {
             at.store(0, Ordering::Release);
         }
+    }
+
+    /// Told by the presents to each of the port's pictures.
+    #[test]
+    fn frame_generation_is_told_by_its_pictures() {
+        let _one = crate::screen::ONE_GAUGE.lock().unwrap_or_else(PoisonError::into_inner);
+        let run = |presents: [u32; 2], pictures: u32| {
+            let mut told = false;
+            for n in 0..pictures {
+                PRESENTS.fetch_add(presents[(n % 2) as usize], Ordering::AcqRel);
+                told = count_picture();
+            }
+            told
+        };
+        PICTURES.store(0, Ordering::Release);
+        PRESENTS.store(0, Ordering::Release);
+        assert!(!run([1, 1], 3 * COUNTED), "one each");
+        assert!(!run([0, 2], 3 * COUNTED), "one each, two at a time");
+        assert!(run([2, 2], COUNTED) && run([3, 3], COUNTED) && run([1, 3], COUNTED));
+        assert!(!run([1, 1], COUNTED), "it was turned off");
     }
 
     #[test]

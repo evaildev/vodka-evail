@@ -18,7 +18,7 @@
 mod check;
 mod find;
 mod iat;
-mod link;
+pub(crate) mod link;
 mod mem;
 pub mod page;
 mod patch;
@@ -174,6 +174,9 @@ fn steps() -> Result<Attached, String> {
     };
     crate::log!("game: relay at {:#x}, trampoline at {:#x}", block.relay(), block.tramp());
 
+    if let Some(keep) = m.host_store {
+        keep(crate::settings::read, crate::settings::write, crate::settings::chose);
+    }
     let values = link::values(base, h.timestamp, block.tramp(), &config);
     if let Err(e) = link::fill(&m, &values) {
         block.free();

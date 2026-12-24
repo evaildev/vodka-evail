@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::FreeLibrary;
 use windows_sys::Win32::System::LibraryLoader::LoadLibraryExW;
-use zrox_layout::{ACTION_EXPORT, ABI_VERSION, CONFIG_SIZE, HOOK_EXPORT, IMPORT_COUNT, LINK_EXPORT, LINK_MAGIC, UNLOAD_EXPORT, link_offsets as lo};
+use zrox_layout::{ACTION_EXPORT, ABI_VERSION, CONFIG_SIZE, HOOK_EXPORT, IMPORT_COUNT, LINK_EXPORT, LINK_MAGIC, STORE_EXPORT, UNLOAD_EXPORT, link_offsets as lo};
 use zrox_rt::hot::{LinkValues, fill_link, find_export, fnv1a, is_dll};
 
 use super::iat::IAT_RVA;
@@ -32,6 +32,8 @@ pub const MOD_FOLDER: &str = "drivehud";
 
 /// `extern "C" fn(name: *const u8, len: usize) -> i32` (Z-ROX's `zrox_queue_action`).
 pub type QueueAction = unsafe extern "C" fn(*const u8, usize) -> i32;
+/// Z-ROX's `zrox_host_store`: who keeps a copy of the menu's choices (`crate::settings`).
+pub type HostStore = extern "C" fn(crate::settings::Read, crate::settings::Write, crate::settings::Chose);
 /// `extern "C" fn() -> i32` (Z-ROX's `zrox_unload`).
 pub type Unload = extern "C" fn() -> i32;
 
@@ -45,6 +47,7 @@ pub struct Loaded {
     /// Its hook entry (`zrox_input_hook`).
     pub entry: usize,
     pub queue_action: Option<QueueAction>,
+    pub host_store: Option<HostStore>,
     pub unload: Option<Unload>,
 }
 
@@ -93,11 +96,12 @@ pub fn load(folder: &Path) -> Result<Loaded, String> {
         return Err(format!("Windows did not load {}: {}", path.display(), std::io::Error::last_os_error()));
     }
     // SAFETY: an image the system loader just mapped.
-    let (link, entry, queue, unload) = unsafe {
+    let (link, entry, queue, store, unload) = unsafe {
         (
             find_export(module, LINK_EXPORT),
             find_export(module, HOOK_EXPORT),
             find_export(module, ACTION_EXPORT),
+            find_export(module, STORE_EXPORT),
             find_export(module, UNLOAD_EXPORT),
         )
     };
@@ -119,6 +123,8 @@ pub fn load(folder: &Path) -> Result<Loaded, String> {
         entry,
         // SAFETY: the exports `register!` emits, with these signatures.
         queue_action: queue.map(|f| unsafe { std::mem::transmute::<usize, QueueAction>(f) }),
+        host_store: store.map(|f| unsafe { std::mem::transmute::<usize, HostStore>(f) }),
+        // SAFETY: as above.
         unload: unload.map(|f| unsafe { std::mem::transmute::<usize, Unload>(f) }),
     })
 }
@@ -194,7 +200,7 @@ mod tests {
         let m = load(&dir).expect("loads");
         assert!(m.path.starts_with(&dir));
         assert!(m.entry > m.base && m.link > m.base);
-        assert!(m.queue_action.is_some() && m.unload.is_some(), "a current Z-ROX mod");
+        assert!(m.queue_action.is_some() && m.unload.is_some() && m.host_store.is_some(), "a current Z-ROX mod");
         assert!(super::super::mem::executable_image(m.entry), "its code is executable where Windows mapped it");
         // Loading it again (same bytes): the file is left as it is.
         let again = load(&dir).expect("again");

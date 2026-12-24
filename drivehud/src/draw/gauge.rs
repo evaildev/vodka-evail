@@ -67,6 +67,8 @@ pub struct Gauge {
     pub boosting: bool,
     /// The GPS route, above the gauge (None: no route, or not wanted).
     pub route: Option<route::Directions>,
+    /// It stands on the left: the key panel and the route keep to its left edge.
+    pub left: bool,
 }
 
 /// [`Gauge::style`] (zrox `speedo::style`).
@@ -224,7 +226,8 @@ impl Painter {
         // As wide as the gauge, though no wider than the standard one.
         let wide = (gw as u32).min((PANEL_W * k).round() as u32);
         // From the gauge up, each above the last with the gap between them; a narrower one goes to
-        // the right, or with `side` 0.5 in the middle.
+        // the right (to the left from the lower left corner), or with `side` 0.5 in the middle.
+        let edge = if g.left { 0.0 } else { 1.0 };
         let gap = (PANEL_GAP * k).round() as i32;
         let mut places = vec![Place { part: Part::Gauge, at: (0, 0), size: (gw, gh) }];
         let mut above = |part: Part, size: (i32, i32), side: f32| {
@@ -238,12 +241,12 @@ impl Painter {
                 self.keys.redraw(now, |on| draw_keys(&g.keys, wide, k, on))?;
                 self.panel = Some((g.keys.clone(), wide, k.to_bits()));
             }
-            above(Part::Keys, self.keys.size(), 1.0);
+            above(Part::Keys, self.keys.size(), edge);
         }
         if let Some(d) = &g.route {
             let windshield = g.style == WINDSHIELD;
             // Without a plate it stands over the speed, in the middle.
-            let (w, side) = if windshield { (gw as u32, 0.5) } else { (wide, 1.0) };
+            let (w, side) = if windshield { (gw as u32, 0.5) } else { (wide, edge) };
             self.route.redraw(now, |on| route::strip(d, w, k, windshield, on))?;
             above(Part::Route, self.route.size(), side);
         }

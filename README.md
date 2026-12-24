@@ -51,12 +51,12 @@ It is not a mod menu: no spawning and no cheats, only what you see while driving
 - **Readable in races and phone calls**: while a race shows its lap, place and time in the lower right
   corner, or a call shows its card there, the speedometer stands whole right above them, and goes back
   down after it.
-- **Hidden in cutscenes**, on the full map and while the screen is black, with the key panel.
+- **Hidden in cutscenes**, in the pause menu, on the full map and while the screen is black, with the key panel.
 - **Hidden in first person**, where the vehicle has a dashboard of its own. You can turn this off.
 - **Clean screen**: hides everything the mod draws, for pictures and video. Give it your own key with Tab.
 - **km/h or mph**.
-- **Where and how big**: lower right (the default), lower middle or right middle, at 80, 100, 125
-  or 150 %. It scales with the screen height, so it fits 1080p, 1440p, 4K and ultrawide alike.
+- **Where and how big**: lower right (the default), lower middle, beside the minimap, lower left (for playing
+  with the minimap off) or right middle, at 80, 100, 125 or 150 %. It scales with the screen height, so it fits 1080p, 1440p, 4K and ultrawide alike.
 - **Key panel** above the speedometer: an icon and a keycap for each vehicle function that has a
   key (high beams, hazard lights, windows, trunk, hood, lock, engine), lit while it is on, plus the
   game's own headlight key.
@@ -66,14 +66,14 @@ It is not a mod menu: no spawning and no cheats, only what you see while driving
   - Key panel on or off
   - Style: Standard, Minimal, Dashboard or Windshield
   - Units: km/h or mph
-  - Position: lower right, lower middle or right middle
+  - Position: lower right, lower middle, beside the minimap, lower left or right middle
   - Size: small, normal, large or extra large
   - Hide in first person
   - Route in HUD, Route in world
   - Clean screen
   - Menu key: pick the key that opens the menu
   - The seven vehicle functions: Enter switches one, **Tab** gives it your own key
-  - Your choices are kept for the next time you start the game, in `mods\evail-speedometer\store.txt` next to `game_scarlett_master.exe`
+  - Your choices are kept for the next time you start the game, in `mods\evail-speedometer\store.txt` next to `game_scarlett_master.exe`, with a copy in `mods\drivehud\settings.txt` in case that folder is write-protected
 - **Your own keys**: go to a function's row, press **Tab**, then the key. The keys are kept in
   `evail-keys.ini`, next to vodka's `bindings.ini`. You can move that file into the `mods` folder, to
   have it with your other mods' settings.
@@ -169,8 +169,9 @@ is open, the game gets neither the keyboard nor the controller.
 
 - In a **4K (2160p) picture** the game draws its interface together with the picture, so the speedometer
   cannot see what the game shows in that corner. There it stands a little higher from the start, moves up
-  above a message on the phone, and hides while you hold d-pad up (to talk to someone) or the vehicle menu
-  open. A race in 4K is not tried yet: its lap and time may end up behind it.
+  above a message on the phone and while you hold d-pad up (to talk to someone), and hides while you hold
+  the vehicle menu open. The other places on the screen do not need this. It does the same in a smaller picture
+  if it cannot see the interface there either. A race in 4K is not tried yet: its lap and time may end up behind it.
 - **Not tried yet**: AMD and Intel graphics cards, HDR, and controllers. They should work. If you have one
   of them, please tell how it goes.
 

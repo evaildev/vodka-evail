@@ -87,6 +87,11 @@ impl Game<'_> {
         ui::game_movie_shown(c"map_scripted_movie")
     }
 
+    /// Whether the game shows its pause menu, or the menu of a shop. Mods run on while it does.
+    pub fn pause_menu_shown(&self) -> bool {
+        ui::pause_menu_shown()
+    }
+
     /// Takes one of the game's movies off the screen, as the game does when it hides that part of
     /// its UI. The game may show it again by itself (when that part of its UI comes back).
     pub fn hide_game_movie(&self, movie: &GameMovie) {

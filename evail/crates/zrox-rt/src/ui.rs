@@ -676,6 +676,16 @@ pub fn game_movie_shown(name: &core::ffi::CStr) -> bool {
     }
 }
 
+/// Whether the game is paused (its pause menu, on any page), or shows the menu of a shop.
+pub fn pause_menu_shown() -> bool {
+    // SAFETY: two bytes pinned by a verified site; and a function whose bytes the patcher verified for
+    // this build, which takes nothing and only reads.
+    unsafe {
+        [g::PAUSED_BY_PLAYER, g::PAUSED_BY_MENU].iter().any(|&at| rd::<u8>(game_addr(at)) != 0)
+            || call!(g::HUD_PAUSE_OR_SHOP_MENU, fn() -> u8)() != 0
+    }
+}
+
 /// Whether a component is in the draw list now. Call with the list's lock held.
 unsafe fn drawn(component: usize) -> bool {
     let list = game_addr(g::DRAW_LIST);

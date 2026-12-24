@@ -23,8 +23,16 @@
 //! two copies are always the same. Then the gauge stands so far up from its corner that the game's
 //! choices and a call's card have the corner for themselves ([`RAISED`], 2026-12-22). Something higher
 //! there (a message of some lines) the mod in the game tells, which asks the game's HUD itself: the
-//! gauge goes up above that too, or altogether where it reaches too far ([`told`], 2026-12-23).
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+//! gauge goes up above that too, or altogether where it reaches too far ([`told`], 2026-12-23). For the
+//! choices of what to say it goes up while their key is held ([`Held`], 2026-12-24).
+//!
+//! The same where no look is ever answered, whatever the picture's size: the port puts the picture
+//! together in a way that DriveHUD does not know, and the gauge lies over all of it ([`DEAF`], 2026-12-24).
+//!
+//! What frame generation makes its pictures from is best without the gauge: it drags a faint copy of it
+//! along with the road. While nothing of the game's is where the gauge stands ([`alone`]) it is drawn on
+//! the finished pictures instead (`present.rs`, 2026-12-24).
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -43,11 +51,19 @@ const BACK_AFTER: Duration = Duration::from_millis(600);
 const HIDDEN_FOR: Duration = Duration::from_millis(400);
 /// Without an answer for this long the gauge shows whatever is there.
 const UNHEARD: Duration = Duration::from_millis(1200);
+/// And without one for this long the looks find nothing here ([`DEAF`]).
+const DEAF_AFTER: Duration = Duration::from_secs(3);
+/// Nothing was where the gauge stands for this long: it is [`alone`] there. Fewer texels than this in
+/// a look are nothing.
+const ALONE_AFTER: Duration = Duration::from_millis(1200);
+const ALONE_BELOW: usize = 10;
 /// An output this tall may have the game's interface in its picture already, where no look finds it.
 const TALL: u32 = 2160;
 /// So far up the gauge stands there, in parts of the output's height: above three choices, and above a
 /// call's card.
 const RAISED: f32 = 0.086;
+/// And so far up while the player looks at the choices of what to say: above four of them.
+const TALKS: f32 = 0.18;
 /// What reaches further up than this over the gauge's place there covers it.
 const COVERS: f32 = 0.2;
 /// How long the fade takes, and the way back, in seconds.
@@ -228,8 +244,14 @@ struct Motion {
     lower_since: Option<Instant>,
     /// How the rows looked that what it stands above lay in, when it was last seen.
     band: Vec<f32>,
-    /// The last look's answer.
+    /// It went up for a key that is held.
+    for_key: bool,
+    /// The last look's answer, or the last word of the mod's where no look finds anything.
     heard: Option<Instant>,
+    /// The last look's answer.
+    looked: Option<Instant>,
+    /// Since when the looks find nothing where it stands.
+    free_since: Option<Instant>,
     /// The looks cannot find the game's interface here: it stands up out of its way.
     blind: bool,
     /// The last step, and the first since the gauge shows.
@@ -253,7 +275,10 @@ impl Motion {
             wanted: 0.0,
             lower_since: None,
             band: Vec::new(),
+            for_key: false,
             heard: None,
+            looked: None,
+            free_since: None,
             blind: false,
             at: None,
             since: None,
@@ -302,16 +327,17 @@ impl Motion {
     /// A look's answer: what the game draws over the gauge's place and above it.
     fn hear(&mut self, seen: &Seen, now: Instant) {
         let first = self.heard.is_none();
-        self.heard = Some(now);
+        (self.heard, self.looked) = (Some(now), Some(now));
         if self.blind {
             return;
         }
         self.hear_lift(seen, first, now);
+        // Where it goes is what counts, not where it is on the way.
+        let (texels, left) = seen.over(self.lift[1]);
+        self.free_since = (self.rising == 0 && texels < ALONE_BELOW).then(|| self.free_since.unwrap_or(now));
         if (1..=RISING_LOOKS).contains(&self.rising) {
             return;
         }
-        // Where it goes is what counts, not where it is on the way.
-        let (texels, left) = seen.over(self.lift[1]);
         if texels >= ENOUGH {
             self.found += 1;
             self.clear_since = None;
@@ -329,18 +355,19 @@ impl Motion {
     }
 
     /// Where the looks find nothing: up at once above what the mod says is there, down again only when
-    /// that is gone for a while (the next message comes soon).
+    /// that is gone for a while (the next message comes soon), or at once when a held key was let go.
+    /// Nothing is drawn over the gauge there: it comes and goes as a whole.
     fn stand(&mut self, b: Blind, now: Instant) {
         self.heard = Some(now);
         self.away = b.covered;
-        if b.covered {
-            self.all_to = 1.0;
-        }
+        self.all_to = 1.0;
         let lower = b.lift < self.lift[1] - SAME_LIFT;
         if !lower {
             self.lower_since = None;
         }
-        let down = lower && now.saturating_duration_since(*self.lower_since.get_or_insert(now)) >= DOWN_AFTER;
+        let waited = lower && now.saturating_duration_since(*self.lower_since.get_or_insert(now)) >= DOWN_AFTER;
+        let down = lower && !b.covered && (waited || self.for_key);
+        self.for_key = b.for_key;
         if b.lift > self.lift[1] + SAME_LIFT || down {
             (self.lift, self.lifted, self.lower_since) = ([self.lift_now(), b.lift], 0.0, None);
         }
@@ -353,7 +380,8 @@ impl Motion {
         if passed.is_none_or(|p| p > HIDDEN_FOR) {
             // It was hidden: whole from the left on, once a look found its place clear.
             let lift = blind.map_or(0.0, |b| b.lift);
-            *self = Motion { at: Some(now), since: Some(now), lift: [lift; 2], blind: blind.is_some(), ..Motion::new() };
+            let all = f32::from(u8::from(blind.is_some()));
+            *self = Motion { at: Some(now), since: Some(now), lift: [lift; 2], all, all_to: all, blind: blind.is_some(), ..Motion::new() };
             return self.way();
         }
         if self.blind != blind.is_some() {
@@ -381,6 +409,17 @@ impl Motion {
     fn way(&self) -> Way {
         Way { fade: smooth(self.out), all: self.all, lift: self.lift_now() }
     }
+
+    /// Whether it shows for so long without the answer of a single look that none will come.
+    fn deaf(&self, now: Instant) -> bool {
+        self.since.is_some_and(|since| now.saturating_duration_since(self.looked.map_or(since, |l| l.max(since))) >= DEAF_AFTER)
+    }
+
+    /// Whether it stands whole and still with nothing of the game's there.
+    fn alone(&self, now: Instant) -> bool {
+        let lately = self.looked.is_some_and(|l| now.saturating_duration_since(l) < UNHEARD);
+        lately && self.out <= 0.0 && self.lifted >= 1.0 && self.free_since.is_some_and(|f| now.saturating_duration_since(f) >= ALONE_AFTER)
+    }
 }
 
 
@@ -389,10 +428,29 @@ static MOTION: Mutex<Motion> = Mutex::new(Motion::new());
 /// A look has found something the game drew: they work here.
 static SEES: AtomicBool = AtomicBool::new(false);
 
+/// No look is answered here, whatever the output's size: until one is.
+static DEAF: AtomicBool = AtomicBool::new(false);
+
 /// Whether the looks cannot find the game's interface on an output `tall` texels high: a 4K one, for as
-/// long as none has.
+/// long as none has, or any where none is answered.
 fn blind(tall: u32) -> bool {
-    tall >= TALL && !SEES.load(Ordering::Relaxed)
+    blind_where(tall, SEES.load(Ordering::Relaxed), DEAF.load(Ordering::Relaxed))
+}
+
+fn blind_where(tall: u32, sees: bool, deaf: bool) -> bool {
+    deaf || tall >= TALL && !sees
+}
+
+/// Whether nothing the game draws is lost when the gauge is drawn over the finished picture of an output
+/// `tall` texels high, and not under the game's interface: none is there, or it is in the picture already.
+pub(super) fn alone(now: Instant, tall: u32) -> bool {
+    blind(tall) || MOTION.lock().unwrap_or_else(|e| e.into_inner()).alone(now)
+}
+
+/// As if no look were ever answered here (or as if they were), for the tests.
+#[cfg(test)]
+pub(super) fn set_deaf(deaf: bool) {
+    DEAF.store(deaf, Ordering::Relaxed);
 }
 
 /// Where the gauge stands while no look finds anything, and whether what is there covers it.
@@ -400,16 +458,42 @@ fn blind(tall: u32) -> bool {
 struct Blind {
     lift: f32,
     covered: bool,
+    /// So far up only while a key is held.
+    for_key: bool,
+}
+
+/// What the player holds that has the game show something in the gauge's corner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Held {
+    #[default]
+    Nothing,
+    /// The choices of what to say to somebody.
+    Talk,
+    /// The vehicle's card, which covers the gauge.
+    Card,
+}
+
+static HELD: AtomicU8 = AtomicU8::new(0);
+
+/// What is held now; whether the gauge makes way for it by itself, where no look finds anything.
+pub fn held(what: Held) -> bool {
+    HELD.store(what as u8, Ordering::Relaxed);
+    MOTION.lock().unwrap_or_else(|e| e.into_inner()).blind
 }
 
 /// Where it stands for something whose upper edge is at `top`, its own bottom line at `bottom` (both in
-/// parts of the output's height, from its top); nothing is there without one.
-fn blind_stand(top: Option<f32>, bottom: f32) -> Blind {
+/// parts of the output's height, from its top), and for what is `held`; nothing is there without them.
+fn blind_stand(top: Option<f32>, bottom: f32, held: Held) -> Blind {
     let high = top.map_or(0.0, |t| bottom - t);
-    if high > COVERS {
-        return Blind { lift: RAISED, covered: true };
+    if high > COVERS || held == Held::Card {
+        return Blind { lift: RAISED, covered: true, for_key: false };
     }
-    Blind { lift: if high > 0.0 { (high + ABOVE).max(RAISED) } else { RAISED }, covered: false }
+    let lift = if high > 0.0 { (high + ABOVE).max(RAISED) } else { RAISED };
+    if held == Held::Talk && lift < TALKS {
+        return Blind { lift: TALKS, covered: false, for_key: true };
+    }
+    Blind { lift, covered: false, for_key: false }
 }
 
 /// The upper edge of what the game shows in the gauge's corner, as the mod in the game says it (a
@@ -417,7 +501,7 @@ fn blind_stand(top: Option<f32>, bottom: f32) -> Blind {
 static TOLD: AtomicU32 = AtomicU32::new(0);
 
 /// Where the log last said that it stands.
-static STANDS: Mutex<Blind> = Mutex::new(Blind { lift: RAISED, covered: false });
+static STANDS: Mutex<Blind> = Mutex::new(Blind { lift: RAISED, covered: false, for_key: false });
 
 /// What the mod in the game says of the corner.
 pub fn told(top: Option<f32>) {
@@ -434,13 +518,21 @@ pub fn asks(tall: u32) -> bool {
 pub fn step(now: Instant, tall: u32, bottom: f32) -> Way {
     let blind = blind(tall);
     let told = Some(f32::from_bits(TOLD.load(Ordering::Relaxed))).filter(|&t| t > 0.0);
-    let stand = blind.then(|| blind_stand(told, bottom));
+    let held = match HELD.load(Ordering::Relaxed) {
+        1 => Held::Talk,
+        2 => Held::Card,
+        _ => Held::Nothing,
+    };
+    let stand = blind.then(|| blind_stand(told, bottom, held));
     let mut motion = MOTION.lock().unwrap_or_else(|e| e.into_inner());
     let was = motion.blind;
     let way = motion.step(now, stand);
+    if motion.deaf(now) && !DEAF.swap(true, Ordering::Relaxed) {
+        crate::log!("screen: no look at the corner is answered: the speedometer lies over all the game shows here, and stands above its choices");
+    }
     if let Some(b) = stand {
         // Told when it changes, not each time it comes back from being hidden.
-        let at = Blind { lift: motion.lift[1], covered: b.covered };
+        let at = Blind { lift: motion.lift[1], ..b };
         let mut said = STANDS.lock().unwrap_or_else(|e| e.into_inner());
         if at != *said {
             let what = if at.covered {
@@ -454,7 +546,7 @@ pub fn step(now: Instant, tall: u32, bottom: f32) -> Way {
             *said = at;
         }
     }
-    if blind && !was {
+    if blind && !was && !DEAF.load(Ordering::Relaxed) {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Ordering::Relaxed) {
             crate::log!("screen: a 4K picture has the game's interface in it already: the speedometer stands above the game's choices");
@@ -467,6 +559,9 @@ pub fn step(now: Instant, tall: u32, bottom: f32) -> Way {
 fn heard(seen: &Seen, now: Instant) {
     if !SEES.load(Ordering::Relaxed) && seen.over(0.0).0 >= ENOUGH {
         SEES.store(true, Ordering::Relaxed);
+    }
+    if DEAF.swap(false, Ordering::Relaxed) {
+        crate::log!("screen: the looks at the corner are answered again");
     }
     let mut motion = MOTION.lock().unwrap_or_else(|e| e.into_inner());
     let (was, stood) = (motion.away, motion.lift[1]);
@@ -912,7 +1007,7 @@ mod tests {
         let t = Instant::now();
         let ms = |n: u64| t + Duration::from_millis(n);
         let mut m = Motion::new();
-        let stands = |blind: bool| blind.then(|| blind_stand(None, 0.974));
+        let stands = |blind: bool| blind.then(|| blind_stand(None, 0.974, Held::Nothing));
         let run = |m: &mut Motion, from: u64, to: u64, blind: bool| {
             let mut way = Way::default();
             for n in (from..to).step_by(16) {
@@ -923,7 +1018,7 @@ mod tests {
             }
             way
         };
-        let up = Way { fade: WHOLE, all: 0.0, lift: RAISED };
+        let up = Way { fade: WHOLE, all: 1.0, lift: RAISED };
         assert_eq!(m.step(ms(0), stands(true)).lift, RAISED, "up there from the start");
         assert_eq!(run(&mut m, 16, 1000, true), up);
         assert_eq!(run(&mut m, 1000, 9000, true), up, "and it stays");
@@ -932,9 +1027,72 @@ mod tests {
         // A look finds something after all: down to its corner, on its way there and not at once.
         let on_its_way = run(&mut m, 9000, 9100, false).lift;
         assert!(on_its_way > 0.0 && on_its_way < RAISED, "{on_its_way}");
-        assert_eq!(run(&mut m, 9100, 10_500, false), Way::default());
-        // Only a 4K picture has the interface in it.
-        assert!(!blind(1440) && !blind(1600));
+        assert_eq!(run(&mut m, 9100, 10_500, false).lift, 0.0);
+        // Only a 4K picture has the interface in it, for as long as no look says otherwise; and any
+        // where no look is answered.
+        assert!(!blind_where(1440, false, false) && !blind_where(1600, false, false) && !blind_where(2160, true, false));
+        assert!(blind_where(2160, false, false) && blind_where(1440, false, true) && blind_where(1080, true, true));
+    }
+
+    /// Issue 16: where the port puts the picture together otherwise no look comes, and the gauge lay over
+    /// the game's messages.
+    #[test]
+    fn it_is_deaf_when_no_look_is_ever_answered() {
+        let (mut m, mut now) = (Motion::new(), Instant::now());
+        m.step(now, None);
+        let steps = |m: &mut Motion, now: &mut Instant, ms: u64| {
+            for _ in 0..ms / 10 {
+                *now += FRAME;
+                m.step(*now, None);
+            }
+            m.deaf(*now)
+        };
+        assert!(!steps(&mut m, &mut now, 2900), "one may still come");
+        assert!(steps(&mut m, &mut now, 200));
+        m.hear(&nothing(), now);
+        assert!(!steps(&mut m, &mut now, 2900), "one came");
+        // Hidden for longer than that: the wait begins anew.
+        now += Duration::from_secs(20);
+        assert!(!m.deaf(m.at.unwrap_or(now)));
+        m.step(now, None);
+        assert!(!m.deaf(now) && !steps(&mut m, &mut now, 2900));
+        // The mod's word on the corner is no look.
+        for _ in 0..400 {
+            now += FRAME;
+            m.step(now, Some(blind_stand(None, 0.974, Held::Nothing)));
+        }
+        assert!(m.deaf(now));
+    }
+
+    #[test]
+    fn it_is_alone_only_when_it_stands_still_with_nothing_there() {
+        let (mut m, mut now) = (Motion::new(), Instant::now());
+        m.step(now, None);
+        assert!(!m.alone(now));
+        run(&mut m, &mut now, 900, &nothing());
+        assert!(!m.alone(now), "whole, but something may come yet");
+        run(&mut m, &mut now, 900, &nothing());
+        assert!(m.alone(now));
+        // The first look that finds something ends it, before the gauge does anything.
+        now += FRAME;
+        m.hear(&choices(), now);
+        assert!(!m.alone(now) && m.step(now, None).fade == WHOLE);
+        run(&mut m, &mut now, 900, &choices());
+        assert!(!m.alone(now));
+        run(&mut m, &mut now, 3000, &nothing());
+        assert!(m.alone(now));
+        // A race: not on the way up, but above it.
+        let race = race_with(&[]);
+        run(&mut m, &mut now, 300, &race);
+        assert!(!m.alone(now));
+        run(&mut m, &mut now, 3000, &race);
+        assert!(m.alone(now) && m.way().lift > 0.1);
+        // No answer for a while: who knows.
+        for _ in 0..150 {
+            now += FRAME;
+            m.step(now, None);
+        }
+        assert!(!m.alone(now));
     }
 
     #[test]
@@ -945,7 +1103,7 @@ mod tests {
         let run = |m: &mut Motion, from: u64, to: u64, top: Option<f32>| {
             let mut way = Way::default();
             for n in (from..to).step_by(16) {
-                way = m.step(ms(n), Some(blind_stand(top, 0.974)));
+                way = m.step(ms(n), Some(blind_stand(top, 0.974, Held::Nothing)));
                 if n % 48 == 0 {
                     m.hear(&nothing(), ms(n));
                 }
@@ -961,11 +1119,42 @@ mod tests {
         // It goes, and the next comes soon: the gauge stays. Then it goes for good.
         assert_eq!(run(&mut m, 2000, 3500, None).lift, way.lift);
         assert_eq!(run(&mut m, 3500, 4000, Some(0.865)).lift, way.lift);
-        assert_eq!(run(&mut m, 4000, 7000, None), Way { fade: 0.0, all: 0.0, lift: RAISED });
+        assert_eq!(run(&mut m, 4000, 7000, None), Way { fade: 0.0, all: 1.0, lift: RAISED });
         // A line of choices is lower than the gauge stands anyway; a car's card covers it.
-        assert_eq!(blind_stand(Some(0.96), 0.974), Blind { lift: RAISED, covered: false });
+        assert_eq!(blind_stand(Some(0.96), 0.974, Held::Nothing), Blind { lift: RAISED, covered: false, for_key: false });
         assert!(run(&mut m, 7000, 8000, Some(0.70)).gone());
         assert_eq!(run(&mut m, 8000, 9000, None).fade, 0.0);
+    }
+
+    /// Issue 14: it went altogether while the choices of what to say were looked at, and came back half faded.
+    #[test]
+    fn it_goes_above_the_choices_of_what_to_say_and_never_half_faded() {
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+        let mut m = Motion::new();
+        let run = |m: &mut Motion, from: u64, to: u64, held: Held| {
+            let mut ways = Vec::new();
+            for n in (from..to).step_by(16) {
+                ways.push(m.step(ms(n), Some(blind_stand(None, 0.974, held))));
+            }
+            ways
+        };
+        assert!(run(&mut m, 0, 1000, Held::Nothing).iter().all(|w| w.all == 1.0 && w.lift == RAISED), "it comes as a whole");
+        let up = run(&mut m, 1000, 2000, Held::Talk);
+        assert!(up.iter().all(|w| w.fade == 0.0), "it shows all the time");
+        assert_eq!(up.last().map(|w| w.lift), Some(TALKS));
+        // Four choices (at 1440p: 36 tall, 34 between them) have the room below it.
+        assert!(bottom(TALKS) <= 1403.0 - 4.0 * 36.0 - 3.0 * 34.0);
+        let down = run(&mut m, 2000, 2600, Held::Nothing);
+        assert!(down.iter().all(|w| w.fade == 0.0) && down.last().is_some_and(|w| w.lift == RAISED), "down again when it is let go");
+        // The vehicle's card covers it: it goes and comes as a whole, on the spot.
+        let away = run(&mut m, 2600, 3200, Held::Card);
+        assert!(away.last().is_some_and(|w| w.gone()));
+        let back = run(&mut m, 3200, 4000, Held::Nothing);
+        assert!(away.iter().chain(&back).all(|w| w.all == 1.0 && w.lift == RAISED));
+        assert_eq!(back.last().map(|w| w.fade), Some(0.0));
+        // Nothing of it for a while (out of the car): it comes as a whole then too.
+        assert!(run(&mut m, 9000, 9400, Held::Nothing).iter().all(|w| w.all == 1.0));
     }
 
     /// What a look finds when the game draws `boxes` (left, top, right, bottom, at 1440p).

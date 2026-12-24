@@ -319,7 +319,7 @@ function Uninstall-DriveHud {
         if (-not (Get-ChildItem -LiteralPath $spare -Force)) { Remove-Item -LiteralPath $spare -Force }
     }
     Say ''
-    Say 'Done. Your keys stay in evail-keys.ini and your settings in the game folder, if you install it again.' Green
+    Say 'Done. Your keys stay in evail-keys.ini and your settings in the game folder and mods\drivehud, if you install it again.' Green
 }
 
 $code = 0

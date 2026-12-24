@@ -93,10 +93,12 @@ pub(crate) fn shown() -> bool {
     menu_shown() || gauge_shown()
 }
 
-/// Whether the speedometer fades for the game's choices by itself now ([`aside`]); if not, it is to
-/// be hidden where one is known to come.
-pub fn gauge_steps_aside() -> bool {
-    aside::watching(Instant::now())
+/// Whether the speedometer makes way by itself for what the game shows while `held` ([`aside`]), or stands
+/// where that does not come; if not, it is to be hidden meanwhile.
+pub fn gauge_makes_way(held: aside::Held) -> bool {
+    let corner = Layout::now().spot == Spot::LowerRight;
+    let by_itself = aside::held(if corner { held } else { aside::Held::Nothing });
+    !corner || by_itself || aside::watching(Instant::now())
 }
 
 /// The left edge of the gauge's corner, in parts of the output's width, where only the mod in the game
@@ -154,8 +156,8 @@ fn day_now(now: Instant) -> f32 {
 }
 
 /// Where and how big the mod's gauge and its menu are drawn: the trainer's layout word
-/// (the place in the low byte: 0 lower right, 1 lower middle, 2 right middle; the size in percent
-/// in the next; 0 for both: the defaults). A new one draws both again at once, also while the
+/// (the place in the low byte: 0 lower right, 1 lower middle, 2 right middle, 3 lower left; the size
+/// in percent in the next; 0 for both: the defaults). A new one draws both again at once, also while the
 /// reading and the menu stand still.
 pub fn set_gauge_layout(word: u32) {
     if SPEED_LAYOUT.swap(word, Ordering::Relaxed) == word {
@@ -176,6 +178,8 @@ enum Spot {
     LowerRight,
     LowerMiddle,
     RightMiddle,
+    LowerLeft,
+    BesideMap,
 }
 
 /// the mod's place and size.
@@ -195,6 +199,8 @@ impl Layout {
         let spot = match word & 0xFF {
             1 => Spot::LowerMiddle,
             2 => Spot::RightMiddle,
+            3 => Spot::LowerLeft,
+            4 => Spot::BesideMap,
             _ => Spot::LowerRight,
         };
         let percent = (word >> 8) & 0xFF;
@@ -338,6 +344,9 @@ fn draw_newest_gauge(painter: &mut gauge::Painter) -> Option<Duration> {
 /// The gauge's distance from the edges, as the minimap's from the lower left (at 1440p).
 const EDGE_X: f32 = 42.7;
 const EDGE_Y: f32 = 37.3;
+/// Where the gauge begins beside the minimap, which ends at 598, with room for what the map shows on its
+/// edge (at 1440p).
+const BESIDE_MAP: f32 = 626.0;
 /// What a race shows in the corner, from the gauge's bottom line up, with room to spare (at 1440p;
 /// the lap, the place and the time are 254 tall).
 const RACE_TALL: f32 = 300.0;
@@ -349,7 +358,7 @@ fn gauge_bottom(height: u32, l: Layout) -> f32 {
     let k = height as f32 / 1440.0;
     match l.spot {
         Spot::RightMiddle => ((height as f32 + l.column().1 * l.drawn_scale(height)) / 2.0).round(),
-        Spot::LowerRight | Spot::LowerMiddle => height as f32 - (EDGE_Y * k).round(),
+        Spot::LowerRight | Spot::LowerMiddle | Spot::LowerLeft | Spot::BesideMap => height as f32 - (EDGE_Y * k).round(),
     }
 }
 
@@ -359,6 +368,8 @@ fn column_x(width: u32, w: u32, height: u32, l: Layout) -> f32 {
     match l.spot {
         Spot::LowerMiddle => (width as f32 - w as f32) / 2.0,
         Spot::LowerRight | Spot::RightMiddle => width as f32 - w as f32 - (EDGE_X * k).round(),
+        Spot::LowerLeft => (EDGE_X * k).round(),
+        Spot::BesideMap => (BESIDE_MAP * k).round(),
     }
 }
 
@@ -373,7 +384,8 @@ fn speed_at((width, height): (u32, u32), (w, h): (u32, u32), l: Layout) -> (u32,
 
 /// Where the mod's small menu of `size` goes: in the gauge's column, its bottom just
 /// above the tallest gauge (1050 of 1440 lines at the normal size in the corner). Where that
-/// leaves no room (the gauge at the side's middle, or large), beside the gauge on its left.
+/// leaves no room (the gauge at the side's middle, or large), beside the gauge on its left (on its right
+/// from the lower left corner).
 fn gauge_menu_at((width, height): (u32, u32), (w, h): (u32, u32), l: Layout) -> (u32, u32) {
     let (k, s) = (height as f32 / 1440.0, l.drawn_scale(height));
     let bottom = gauge_bottom(height, l);
@@ -384,7 +396,7 @@ fn gauge_menu_at((width, height): (u32, u32), (w, h): (u32, u32), l: Layout) -> 
         return (column_x(width, w, height, l).max(0.0).round() as u32, top as u32);
     }
     let column = column_x(width, (wide * s).round() as u32, height, l);
-    let x = column - MENU_GAP * k - w as f32;
+    let x = if matches!(l.spot, Spot::LowerLeft | Spot::BesideMap) { column + (wide * s).round() + MENU_GAP * k } else { column - MENU_GAP * k - w as f32 };
     let y = (bottom - h as f32).max(edge);
     (x.max(0.0).round() as u32, y.round() as u32)
 }
@@ -546,7 +558,7 @@ mod tests {
 
     const SCREENS: [(u32, u32); 9] =
         [(1280, 720), (1920, 1080), (1920, 1200), (2560, 1080), (2560, 1440), (3440, 1440), (3840, 1600), (3840, 2160), (5120, 1440)];
-    const SPOTS: [Spot; 3] = [Spot::LowerRight, Spot::LowerMiddle, Spot::RightMiddle];
+    const SPOTS: [Spot; 5] = [Spot::LowerRight, Spot::LowerMiddle, Spot::RightMiddle, Spot::LowerLeft, Spot::BesideMap];
     const SIZES: [f32; 4] = [0.8, 1.0, 1.25, 1.5];
 
     /// The tallest gauge: a car with the revs strip and a two-row key panel.
@@ -634,6 +646,8 @@ mod tests {
         assert_eq!(Layout::from_word(9 | 250 << 8), Layout { spot: Spot::LowerRight, size: 1.0, style: 0, route: false });
         assert_eq!(Layout::from_word(150 << 8).drawn_height(1080), 1620);
         assert_eq!(Layout::from_word(1 << 24 | 2 << 16 | 100 << 8 | 1), Layout { spot: Spot::LowerMiddle, size: 1.0, style: gauge::DASHBOARD, route: true });
+        assert_eq!(Layout::from_word(100 << 8 | 3), Layout { spot: Spot::LowerLeft, size: 1.0, style: 0, route: false });
+        assert_eq!(Layout::from_word(100 << 8 | 4), Layout { spot: Spot::BesideMap, size: 1.0, style: 0, route: false });
     }
 
     #[test]
@@ -665,6 +679,7 @@ mod tests {
             for size in SIZES {
                 for spot in SPOTS {
                     let l = Layout { spot, size, style: g.style, route: g.route.is_some() };
+                    let g = Gauge { left: matches!(spot, Spot::LowerLeft | Spot::BesideMap), ..g.clone() };
                     let at = l.drawn_height(height);
                     let gp = gauge::render(&g, at).expect("gauge drawn");
                     let mp = gauge::render_menu(&m, at).expect("menu drawn");
@@ -690,9 +705,11 @@ mod tests {
             ((1920, 1080), Spot::LowerRight, 1.0), ((1920, 1080), Spot::LowerMiddle, 1.0), ((1920, 1080), Spot::RightMiddle, 1.0),
             ((1920, 1080), Spot::LowerRight, 1.5), ((1920, 1080), Spot::RightMiddle, 1.5), ((3840, 2160), Spot::LowerRight, 0.8),
             ((3440, 1440), Spot::LowerRight, 1.0), ((3440, 1440), Spot::LowerMiddle, 1.25), ((5120, 1440), Spot::RightMiddle, 1.0),
+            ((1920, 1080), Spot::LowerLeft, 1.0), ((2560, 1440), Spot::LowerLeft, 1.5), ((2560, 1440), Spot::BesideMap, 1.0),
         ];
         for ((width, height), spot, size) in cases {
             let l = Layout { spot, size, style: 0, route: false };
+            let g = Gauge { left: matches!(spot, Spot::LowerLeft | Spot::BesideMap), ..g.clone() };
             let at = l.drawn_height(height);
             let mut screen = vec![[38u8, 42, 50, 255]; (width * height) as usize];
             for (p, (x, y)) in [

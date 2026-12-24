@@ -131,10 +131,13 @@ pub mod speedo {
     }
 
     /// Places for [`layout`]: the lower right corner (the default), the middle of the bottom
-    /// edge, the middle of the right edge.
+    /// edge, the middle of the right edge, and (2026-12-24) the lower left corner
+    /// itself, for those who play without the minimap, and beside the minimap.
     pub const LOWER_RIGHT: u32 = 0;
     pub const LOWER_MIDDLE: u32 = 1;
     pub const RIGHT_MIDDLE: u32 = 2;
+    pub const LOWER_LEFT: u32 = 3;
+    pub const BESIDE_MAP: u32 = 4;
 
     /// Where and how big the host draws the gauge and the speedometer's menu: `place` one of the
     /// places above, `percent` the size (100 the normal one; the host takes 50 to 200).
@@ -392,6 +395,13 @@ macro_rules! register {
         pub unsafe extern "C" fn zrox_queue_action(name: *const u8, len: usize) -> i32 {
             // SAFETY: the caller's promise.
             $crate::__private::queue_action(unsafe { ::core::slice::from_raw_parts(name, len) })
+        }
+
+        /// The host keeps a copy of the mod's store (`zrox::storage::host_store`), called before the
+        /// mod's first hook call.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn zrox_host_store(read: $crate::storage::HostRead, write: $crate::storage::HostWrite, chose: $crate::storage::HostChose) {
+            $crate::storage::host_store(read, write, chose);
         }
 
         /// Stops this copy of the mod for good, before a hot-reload host replaces it with a rebuilt

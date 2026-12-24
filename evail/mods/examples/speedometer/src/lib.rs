@@ -47,11 +47,24 @@ static ROUTE_ROAD: AtomicBool = AtomicBool::new(false);
 static CLEAN: AtomicBool = AtomicBool::new(false);
 
 /// The Position row's places, as the host knows them, and their names.
-const PLACES: [(u32, &str); 3] = [
+const PLACES: [(u32, &str); 5] = [
     (zrox::speedo::LOWER_RIGHT, "Lower right"),
     (zrox::speedo::LOWER_MIDDLE, "Lower middle"),
+    (zrox::speedo::BESIDE_MAP, "Beside map"),
+    (zrox::speedo::LOWER_LEFT, "Lower left"),
     (zrox::speedo::RIGHT_MIDDLE, "Right middle"),
 ];
+/// What the menu says of a place: two short lines, or the end is cut off.
+const fn place_told(id: u32) -> &'static str {
+    match id {
+        zrox::speedo::LOWER_MIDDLE => "In the middle of the bottom edge.",
+        zrox::speedo::BESIDE_MAP => "Down on the left, right next to the minimap.",
+        zrox::speedo::LOWER_LEFT => "The minimap's own corner. Only for playing with the minimap off.",
+        zrox::speedo::RIGHT_MIDDLE => "In the middle of the right edge.",
+        _ => "In the lower right corner. It makes way for what the game shows there.",
+    }
+}
+
 /// The Size row's sizes in percent, and their names.
 const SIZES: [(u32, &str); 4] = [(80, "Small"), (100, "Normal"), (125, "Large"), (150, "Extra large")];
 
@@ -182,7 +195,7 @@ fn rows() -> Vec<Row> {
             .description("The speed in km/h or mph. Boats and aircraft show knots too."),
         Row::action("Position")
             .detail(PLACES[PLACE.load(Relaxed) % PLACES.len()].1)
-            .description("Where the speedometer and this menu sit: the lower right corner, the middle of the bottom edge, or the middle of the right edge."),
+            .description(place_told(PLACES[PLACE.load(Relaxed) % PLACES.len()].0)),
         Row::action("Size")
             .detail(SIZES[SIZE.load(Relaxed) % SIZES.len()].1)
             .description("How big the speedometer and this menu are: small, normal, large or extra large."),

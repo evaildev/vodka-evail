@@ -2,7 +2,7 @@
 //! the vehicle roster, vehicle_kinds.rs, its name from the game, its top speed from
 //! GET_VEHICLE_ESTIMATED_MAX_SPEED) and what it does (speed, gear and revs, height above the
 //! ground, climb, heading, reversing), for the host to draw a gauge of that kind. On foot, in
-//! cutscenes and (Hide in first person) in first person: hidden.
+//! cutscenes, in the pause menu and (Hide in first person) in first person: hidden.
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -73,11 +73,39 @@ pub struct State {
     cutscene: bool,
     /// The gauge was hidden for first person at the last reading.
     first_person: bool,
+    /// The game's pause menu (or a shop's) is open, on any of its pages.
+    paused: bool,
+    clock: Clock,
     /// The highest redline read in this vehicle (rpm, 0 none yet): the dial is scaled to it, so the
     /// scale stays put while driving (issue 9).
     redline: f32,
     /// The meters' first reading in this vehicle was written to the log.
     metered: bool,
+}
+
+/// The game's own clock, which stops while the game is paused.
+#[derive(Default)]
+struct Clock {
+    at: u32,
+    /// When it last moved, by the mod's clock.
+    moved_ms: u64,
+}
+
+impl Clock {
+    /// So long without moving is no hitch.
+    const STILL_MS: u64 = 700;
+
+    /// Whether the game is paused: its menu says so, or did and the clock has not moved since (the
+    /// menu says it is closed while one of its pages is open, such as Settings), or the clock has
+    /// not moved for a while, whatever stopped it.
+    fn paused(&mut self, was: bool, menu: bool, at: u32, now: u64) -> bool {
+        // A clock that only says 0 tells nothing: it must not hide the gauge for good.
+        let moved = at != self.at || self.moved_ms == 0 || at == 0;
+        if moved {
+            *self = Clock { at, moved_ms: now };
+        }
+        menu || !moved && (was || now.saturating_sub(self.moved_ms) >= Self::STILL_MS)
+    }
 }
 
 impl State {
@@ -221,7 +249,13 @@ pub fn step(g: &Game<'_>, s: &mut State, show: &Show) -> zrox::Result<Flow> {
         s.first_person = first_person;
         zrox::log!("speedometer: {}", if first_person { "first person, hidden" } else { "no longer hidden for first person" });
     }
-    let vehicle = vehicle.filter(|_| !first_person);
+    // The mod runs on in the pause menu, and the gauge would stand on the blurred picture there.
+    let paused = vehicle.is_some() && s.clock.paused(s.paused, g.pause_menu_shown(), zrox::commands::game_timer(g), g.now_ms());
+    if paused != s.paused {
+        s.paused = paused;
+        zrox::log!("speedometer: {}", if paused { "the pause menu is open, hidden" } else { "the pause menu is closed" });
+    }
+    let vehicle = vehicle.filter(|_| !first_person && !paused);
     let Some(v) = vehicle else {
         speedo::show(None);
         s.hovering_ms = 0;
@@ -294,13 +328,8 @@ pub fn step(g: &Game<'_>, s: &mut State, show: &Show) -> zrox::Result<Flow> {
         altitude: v.position()?.z,
         climb: velocity.z,
         heading,
-        // The game's gear 0 is reverse (the gauge's -1); bicycles, boats and aircraft have none, and with
-        // a single one, as in most electric cars, there is no number to show (issue 13): D.
-        gear: match drivetrain {
-            Some((0, _, _)) => -1,
-            Some((gear, _, _)) if v.forward_gears() != Some(1) => gear,
-            _ => i32::MIN,
-        },
+        // Bicycles, boats and aircraft have none.
+        gear: drivetrain.map_or(i32::MIN, |(gear, _, _)| shown_gear(gear, kind == Kind::Motorcycle, v.forward_gears())),
         rpm: drivetrain.map_or(-1.0, |(_, rpm, _)| rpm),
         redline: if drivetrain.is_some() { s.redline } else { 0.0 },
         flags,
@@ -315,10 +344,51 @@ pub fn step(g: &Game<'_>, s: &mut State, show: &Show) -> zrox::Result<Flow> {
     Ok(Flow::Continue)
 }
 
+/// The gear the gauge shows for the game's `gear`: -1 reverse, `i32::MIN` no number (D). A car's gear 0 is
+/// reverse, a `motorcycle`'s is its first (measured 2026-12-24 for issue 17: a Sanchez pulls away in it, though
+/// its gearbox counts a gear more than the forward ones, as a car's does). With a single gear forward, as in
+/// most electric cars, there is no number to show (issue 13).
+fn shown_gear(gear: i32, motorcycle: bool, forward: Option<i32>) -> i32 {
+    match gear {
+        0 if !motorcycle => -1,
+        _ if forward == Some(1) => i32::MIN,
+        _ => gear + i32::from(motorcycle),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use vehicle_kinds::model_key;
+
+    #[test]
+    fn a_motorcycle_has_no_reverse_gear() {
+        assert_eq!([0, 1, 2, 6].map(|g| shown_gear(g, false, Some(6))), [-1, 1, 2, 6], "a car");
+        assert_eq!([0, 1, 2].map(|g| shown_gear(g, true, Some(5))), [1, 2, 3], "a Sanchez: 0 from standing to 43 km/h, 1 to 62, then 2");
+        assert_eq!([0, 1].map(|g| shown_gear(g, false, Some(1))), [-1, i32::MIN], "an electric car");
+        assert_eq!(shown_gear(0, true, Some(1)), i32::MIN, "an electric motorcycle");
+    }
+
+    /// As seen on 2026-12-24: the menu says it is closed while its Settings page is open.
+    #[test]
+    fn paused_on_every_page_of_the_menu() {
+        let mut clock = Clock::default();
+        let mut paused = false;
+        let mut at = |menu: bool, timer: u32, now: u64| {
+            paused = clock.paused(paused, menu, timer, now);
+            paused
+        };
+        assert!(!at(false, 5000, 100) && !at(false, 5033, 133), "driving");
+        assert!(at(true, 5033, 166), "the menu is up");
+        assert!(at(false, 5033, 6000) && at(false, 5033, 8000), "Settings");
+        assert!(at(true, 5033, 8300) && at(false, 5033, 9000), "back, and closing");
+        assert!(!at(false, 5066, 9033), "driving on");
+        assert!(!at(false, 5066, 9400), "a hitch hides nothing");
+        assert!(!at(false, 5070, 9800) && !at(false, 5071, 10_500), "slow motion neither");
+        assert!(at(false, 5071, 11_300), "stopped by something else");
+        assert!(!at(false, 5100, 11_333));
+        assert!(!at(false, 0, 20_000) && !at(false, 0, 30_000), "no clock to read");
+    }
 
     /// Issue 13: the game's class decides, the roster only where it gives none.
     #[test]

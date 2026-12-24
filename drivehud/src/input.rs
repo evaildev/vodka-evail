@@ -559,16 +559,22 @@ mod tests {
     #[test]
     fn our_own_imports_are_found() {
         // The test executable imports from kernel32 by name: a slot is found and put back.
+        // The other tests call it meanwhile: what stands in the slot for a moment hands them on.
+        static KEEP: AtomicUsize = AtomicUsize::new(0);
+        extern "system" fn hands_on() -> u32 {
+            // SAFETY: the function that was in the slot, kept before the slot changed.
+            unsafe { std::mem::transmute::<usize, extern "system" fn() -> u32>(KEEP.load(Ordering::Acquire))() }
+        }
         // SAFETY: our own executable.
         let exe = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
         // SAFETY: as above; the slot gets its own value back at once.
-        let keep = AtomicUsize::new(0);
-        let before = unsafe { patch_import(exe, "kernel32.dll", "GetCurrentProcessId", 0x1234, &keep) };
+        let before = unsafe { patch_import(exe, "kernel32.dll", "GetCurrentProcessId", hands_on as usize, &KEEP) };
         if let Some(b) = before {
-            assert_eq!(keep.load(Ordering::Relaxed), b, "kept before the slot changed");
-            let again = unsafe { patch_import(exe, "kernel32.dll", "GetCurrentProcessId", b, &keep) };
-            assert_eq!(again, Some(0x1234));
+            assert_eq!(KEEP.load(Ordering::Relaxed), b, "kept before the slot changed");
+            let last = AtomicUsize::new(0);
+            let again = unsafe { patch_import(exe, "kernel32.dll", "GetCurrentProcessId", b, &last) };
+            assert_eq!(again, Some(hands_on as usize));
         }
-        assert_eq!(unsafe { patch_import(exe, "nothere.dll", "Nothing", 1, &keep) }, None);
+        assert_eq!(unsafe { patch_import(exe, "nothere.dll", "Nothing", 1, &AtomicUsize::new(0)) }, None);
     }
 }
