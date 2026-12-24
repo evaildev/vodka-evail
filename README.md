@@ -183,7 +183,7 @@ is open, the game gets neither the keyboard nor the controller.
 - **[CptnTrainer](https://github.com/CptnMathh/CptnTrainer)** by CptnMathh (GPL-3.0-or-later): the vehicle list and the way the game's commands are called.
 - **[GPS Heads-Up Display](https://github.com/garuspl/gta6-gps-hud)** by garuspl, a mod for VISE that had the route as arrows on the road first: which of the game's own markers they are, and where the route lies in memory, were learned from it. No code from it is used here.
 - **[MKTrainerVI](https://github.com/mikakod/MKTrainerVI)** by mikakod (GPL-3.0): how the game is asked whether the player is in first person.
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak, which Z-ROX was built with.
+- **VIctory** by Marvisak, which Z-ROX was built with.
 
 ## License
 
